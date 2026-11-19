@@ -875,7 +875,8 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
                                 include=None, exclude=None, preview_only=False,
                                 selected_items=None, folder_fid="0",
                                 force=False, filter_cfg=None,
-                                check_links_arg=None):
+                                check_links_arg=None,
+                                skip_feishu=False, skip_bitable=False):
     # 引流文件列表：pdf_path 传 str（兼容旧调用）或 list
     yinliu_files = [pdf_path] if isinstance(pdf_path, str) else list(pdf_path or [])
     manager = QuarkPanFileManager(cookie=quark_cookie)
@@ -1110,11 +1111,14 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
     _cfg.setdefault("wechat", {})
     if webhook_url:
         _cfg["wechat"]["webhook_url"] = webhook_url
+    # web 转存可关闭飞书群机器人 + 多维表格（保留企业微信通知）
+    if skip_feishu:
+        _cfg.setdefault("feishu", {})["enabled"] = False
     if success_shares or share_results:
         m = send_messages(_cfg, success_shares, kw=kw, failed=not success_shares)
         wechat_result = m["wechat"]
         feishu_bot_result = m["feishu"]
-    if success_shares:
+    if success_shares and not skip_bitable:
         feishu_result = write_feishu_bitable(_cfg, success_shares, platform="quark")
 
     return {
@@ -1134,13 +1138,18 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
 
 
 def run(count=None, kw=None, include=None, exclude=None, preview_only=False, force=False,
-        selected_items=None, platform_cfg=None, check_links=None):
+        selected_items=None, platform_cfg=None, check_links=None,
+        folder_fid_override=None, skip_feishu=False, skip_bitable=False,
+        yinliu_files_override=None):
     """夸克网盘转存分享主流程（统一接口，同步封装）。
 
     Args:
         check_links: 转存前是否用 PanSou 预检链接有效性。
             None=跟随 .env 的 PANSOU_CHECK_ENABLED（默认开启）；
             True=强制开启；False=强制关闭（CLI 的 --no-check-links）。
+        yinliu_files_override: 覆盖引流文件绝对路径列表。
+            None=用 .env 的 QUARK_YINLIU_FILES；传列表则按此上传。
+            web 转存传 "[PDF...]" 可只上传 PDF，跳过约 15s 的视频处理开销。
     """
     config = load_config()
     quark = config["quark"]
@@ -1149,8 +1158,10 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
         count = quark.get("count") or config["count"]
     webhook_url = config.get("wechat", {}).get("webhook_url", "")
     kuake_cli = get_kuake_cli(config)
-    pdf_path = get_yinliu_files(config)
-    folder_fid = quark.get("folder_fid", "0") or "0"
+    # yinliu_files_override 只影响本次转存的引流文件，不改 .env / CLI 行为
+    pdf_path = (yinliu_files_override if yinliu_files_override is not None
+                else get_yinliu_files(config))
+    folder_fid = folder_fid_override or quark.get("folder_fid", "0") or "0"
 
     if not quark_cookie:
         log_print("未配置夸克 Cookie，跳过执行", "WARNING")
@@ -1171,4 +1182,5 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
         selected_items=selected_items, folder_fid=folder_fid,
         force=force, filter_cfg=filter_cfg,
         check_links_arg=check_links,
+        skip_feishu=skip_feishu, skip_bitable=skip_bitable,
     ))

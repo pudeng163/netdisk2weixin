@@ -220,6 +220,15 @@ def get_pansou_port() -> int:
     return int(_get("PANSOU_PORT", 8888, int) or 8888)
 
 
+def get_web_folder_fid() -> str:
+    """Web 搜索转存专用目标文件夹 fid（默认 /在线搜索）。
+
+    与 CLI 定时任务使用的 QUARK_FOLDER_FID 分开，便于 web 转存放到独立目录。
+    """
+    _load_env()
+    return _get("QUARK_WEB_FOLDER_FID", "0aba66a37c8d49d89c1be9300d56fe00") or "0"
+
+
 def get_pansou_api_url() -> str:
     """搜索接口完整 URL。PANSOU_API_URL 显式设置时优先。"""
     _load_env()

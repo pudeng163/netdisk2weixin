@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>阿醒盘搜 · 好资源，一网打尽</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230071e3'/%3E%3Ccircle cx='11' cy='11' r='6' fill='none' stroke='white' stroke-width='2'/%3E%3Cpath d='m20 20-3.5-3.5' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#f5f5f7; --bg-glow:#e8eef7; --surface:rgba(255,255,255,.72);
+    --surface-solid:#fff; --card:#fff; --primary:#0071e3; --primary-d:#005bbb;
+    --text:#1d1d1f; --sub:rgba(29,29,31,.56); --secondary:rgba(29,29,31,.8);
+    --line:rgba(176,199,217,.28); --ok:#34c759; --warn:#ff9f0a; --err:#ff3b30;
+    --shadow:0 18px 48px rgba(48,73,112,.08); --shadow-soft:0 8px 24px rgba(48,73,112,.06);
+    --blur:blur(20px) saturate(180%); --radius:18px;
+    --header-bg:rgba(255,255,255,.72);
+  }
+  [data-theme="dark"]{
+    --bg:#050608; --bg-glow:#0d1424; --surface:rgba(16,18,24,.76);
+    --surface-solid:#101218; --card:rgba(16,18,24,.86); --primary:#3b9eff; --primary-d:#2b8bef;
+    --text:#f0f0f0; --sub:rgba(240,240,240,.54); --secondary:rgba(240,240,240,.82);
+    --line:rgba(214,235,253,.16); --ok:#30d158; --warn:#ff9f0a; --err:#ff453a;
+    --shadow:0 22px 60px rgba(0,0,0,.45); --shadow-soft:0 8px 24px rgba(0,0,0,.35);
+    --header-bg:rgba(4,5,8,.78);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+       background:var(--bg);color:var(--text);font-size:14px;line-height:1.6;min-height:100vh;
+       transition:background .3s,color .3s;-webkit-font-smoothing:antialiased}
+  body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+       background:radial-gradient(70% 380px at 50% -80px,var(--bg-glow),transparent 70%)}
+  a{color:inherit;text-decoration:none}
+
+  /* ---------- header ---------- */
+  header{position:sticky;top:0;z-index:100;background:var(--header-bg);
+         backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+         border-bottom:1px solid var(--line)}
+  header .wrap{display:flex;align-items:center;justify-content:space-between;height:60px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .brand .mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
+       background:linear-gradient(135deg,#0071e3,#7b6bff);box-shadow:0 4px 12px rgba(0,113,227,.32)}
+  .brand .mark svg{width:19px;height:19px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round}
+  .brand .name{font-size:18px;font-weight:700;letter-spacing:.3px}
+  .brand .name em{font-style:normal;background:linear-gradient(90deg,#0071e3,#7b6bff);
+       -webkit-background-clip:text;background-clip:text;color:transparent}
+  .brand .slogan{font-size:11px;color:var(--sub);margin-left:4px;font-weight:400}
+  .hd-actions{display:flex;align-items:center;gap:8px}
+  .icon-btn{width:36px;height:36px;border-radius:10px;border:1px solid var(--line);
+       background:var(--surface);color:var(--text);cursor:pointer;display:grid;place-items:center;
+       transition:.2s;font-size:16px}
+  .icon-btn:hover{border-color:var(--primary);color:var(--primary)}
+  .hd-link{font-size:13px;color:var(--sub);padding:8px 12px;border-radius:10px;transition:.2s}
+  .hd-link:hover{color:var(--primary);background:var(--surface)}
+
+  .wrap{max-width:960px;margin:0 auto;padding:0 20px}
+
+  /* ---------- hero ---------- */
+  .hero{text-align:center;padding:64px 20px 26px}
+  .hero h1{font-size:clamp(26px,5vw,42px);font-weight:750;letter-spacing:-1px;line-height:1.2}
+  .hero h1 .grad{background:linear-gradient(100deg,#0071e3 10%,#5e5ce6 55%,#af52de 95%);
+       -webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{color:var(--sub);margin-top:12px;font-size:14px}
+
+  .search-box{margin:30px auto 0;max-width:720px;display:flex;align-items:center;gap:8px;
+       padding:8px;background:var(--surface-solid);border-radius:16px;
+       box-shadow:var(--shadow);border:1px solid var(--line);transition:.2s}
+  .search-box:focus-within{box-shadow:0 0 0 4px rgba(0,113,227,.14),var(--shadow);border-color:var(--primary)}
+  .search-box input{flex:1;border:0;outline:0;background:transparent;color:var(--text);
+       font-size:16px;padding:10px 14px;min-width:0}
+  .search-box input::placeholder{color:var(--sub)}
+  .search-box button{border:0;border-radius:11px;padding:0 26px;height:44px;background:var(--primary);
+       color:#fff;font-size:15px;font-weight:600;cursor:pointer;white-space:nowrap;transition:.2s}
+  .search-box button:hover{background:var(--primary-d)}
+  .search-box button:disabled{opacity:.6;cursor:wait}
+
+  .hot{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;
+       margin:18px auto 0;color:var(--sub);font-size:13px;max-width:760px}
+  .hot a{padding:5px 13px;background:var(--surface);border:1px solid var(--line);
+       border-radius:999px;color:var(--sub);cursor:pointer;transition:.2s;backdrop-filter:var(--blur)}
+  .hot a:hover{color:var(--primary);border-color:var(--primary);transform:translateY(-1px)}
+
+  /* ---------- filter bar ---------- */
+  .filter-bar{display:flex;gap:8px;overflow-x:auto;padding:4px 0 18px;scrollbar-width:none}
+  .filter-bar::-webkit-scrollbar{display:none}
+  .filter-btn{flex:0 0 auto;padding:7px 16px;border-radius:999px;border:1px solid var(--line);
+       background:var(--surface);color:var(--sub);font-size:13px;cursor:pointer;transition:.2s}
+  .filter-btn:hover{color:var(--primary)}
+  .filter-btn.active{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600;
+       box-shadow:0 4px 12px rgba(0,113,227,.28)}
+
+  /* ---------- results ---------- */
+  .status{color:var(--sub);font-size:13px;margin:2px 0 14px;display:flex;align-items:center;
+       justify-content:space-between;gap:12px}
+  .status b{color:var(--text)}
+  .list{display:flex;flex-direction:column;gap:12px}
+  .item{background:var(--surface);backdrop-filter:var(--blur);border:1px solid var(--line);
+       border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow-soft);
+       display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:center;transition:.2s}
+  .item:hover{transform:translateY(-2px);box-shadow:var(--shadow);border-color:var(--primary)}
+  .disk-icon{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;
+       font-size:15px;font-weight:700;color:#fff;flex-shrink:0}
+  .item-body{min-width:0}
+  .item-title{font-size:15px;font-weight:600;line-height:1.45;word-break:break-all;
+       display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .item-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:7px;
+       color:var(--sub);font-size:12px}
+  .dot{width:5px;height:5px;border-radius:50%;background:var(--line);display:inline-block}
+  .valid{color:var(--ok)}
+  .chk{padding:1px 8px;border-radius:6px;font-size:11px;font-weight:600;white-space:nowrap}
+  .chk-pending{background:rgba(0,113,227,.1);color:var(--primary)}
+  .chk-ok{background:rgba(52,199,89,.14);color:var(--ok)}
+  .chk-bad{background:rgba(255,59,48,.12);color:var(--err)}
+  .chk-unc{background:rgba(255,159,10,.14);color:var(--warn)}
+  .get-btn{border:0;border-radius:10px;padding:9px 18px;background:var(--primary);color:#fff;
+       font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;transition:.2s}
+  .get-btn:hover{background:var(--primary-d)}
+  .get-btn:disabled{opacity:.55;cursor:wait}
+  .get-btn.done{background:var(--ok)}
+  .result-link{margin-top:12px;padding:11px 14px;background:rgba(52,199,89,.1);
+       border:1px solid rgba(52,199,89,.3);border-radius:10px;display:none;
+       grid-column:1/-1;font-size:13px}
+  .result-link a{color:var(--ok);font-weight:600;word-break:break-all;display:block;margin-top:4px}
+  .result-link a:hover{text-decoration:underline}
+  .result-err{margin-top:12px;padding:10px 14px;background:rgba(255,59,48,.09);
+       border:1px solid rgba(255,59,48,.28);border-radius:10px;color:var(--err);
+       font-size:13px;display:none;grid-column:1/-1}
+
+  /* ---------- pagination ---------- */
+  .pagination{display:flex;align-items:center;justify-content:center;gap:10px;
+       margin:26px 0 6px;flex-wrap:wrap}
+  .pagination button{border:1px solid var(--line);background:var(--surface);color:var(--text);
+       border-radius:10px;padding:8px 16px;font-size:13px;cursor:pointer;transition:.2s}
+  .pagination button:hover:not(:disabled){border-color:var(--primary);color:var(--primary)}
+  .pagination button:disabled{opacity:.4;cursor:default}
+  .pagination .page-info{color:var(--sub);font-size:13px;min-width:96px;text-align:center}
+
+  .empty{text-align:center;color:var(--sub);padding:70px 20px;font-size:15px}
+  .empty .em-ico{font-size:46px;opacity:.5;margin-bottom:12px}
+  .loading{text-align:center;color:var(--sub);padding:60px 20px}
+  .spin{display:inline-block;width:20px;height:20px;border:3px solid var(--line);
+        border-top-color:var(--primary);border-radius:50%;animation:sp .8s linear infinite;
+        vertical-align:middle;margin-right:10px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+
+  /* ---------- history ---------- */
+  .history-panel{margin-top:36px;background:var(--surface);backdrop-filter:var(--blur);
+       border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px;
+       box-shadow:var(--shadow-soft)}
+  .history-panel h2{font-size:16px;margin-bottom:8px;display:flex;justify-content:space-between;
+       align-items:center;font-weight:650}
+  .history-panel h2 small{font-size:12px;color:var(--primary);font-weight:500;cursor:pointer}
+  .hist-item{padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+  .hist-item:last-child{border-bottom:none}
+  .hist-item a{color:var(--primary);word-break:break-all}
+  .hist-item a:hover{text-decoration:underline}
+  .hist-item .t{color:var(--sub);font-size:11px;margin-left:8px}
+
+  /* ---------- share modal ---------- */
+  .modal-overlay{position:fixed;inset:0;z-index:1000;display:none;align-items:center;
+       justify-content:center;padding:20px;background:var(--theme-overlay,rgba(6,8,11,.55));
+       backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+  [data-theme="dark"] .modal-overlay{--theme-overlay:rgba(6,8,11,.76)}
+  .modal{width:560px;max-width:100%;max-height:88dvh;overflow:auto;background:var(--card);
+       border:1px solid var(--line);border-radius:24px;box-shadow:0 32px 90px rgba(0,0,0,.28);
+       padding:30px;animation:modal-in .22s ease-out}
+  @keyframes modal-in{from{opacity:0;transform:translateY(12px) scale(.97)}to{opacity:1;transform:none}}
+  .modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .modal-head h3{font-size:21px;font-weight:700;letter-spacing:-.4px;display:flex;align-items:center;gap:9px}
+  .modal-head .sub{color:var(--sub);font-size:13px;margin-top:6px}
+  .modal-close{width:34px;height:34px;flex:0 0 auto;border:0;border-radius:10px;background:var(--surface);
+       color:var(--sub);font-size:20px;line-height:1;cursor:pointer;transition:.2s}
+  .modal-close:hover{color:var(--err);background:rgba(255,59,48,.1)}
+  .share-card{margin-top:20px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);
+       border-radius:14px}
+  .share-card .s-title{font-weight:600;font-size:14px;word-break:break-all;margin-bottom:10px}
+  .share-row{display:flex;align-items:center;gap:8px;margin-top:8px}
+  .share-row a{flex:1;min-width:0;color:var(--primary);font-size:13px;word-break:break-all;
+       text-decoration:none}
+  .share-row a:hover{text-decoration:underline}
+  .copy-btn{flex:0 0 auto;border:1px solid var(--line);background:var(--card);color:var(--primary);
+       border-radius:9px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;transition:.2s}
+  .copy-btn:hover{border-color:var(--primary);background:rgba(0,113,227,.08)}
+  .copy-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+  .copy-actions .copy-btn{width:100%;padding:9px 12px;font-size:13px}
+  .copy-btn.primary-copy{background:var(--primary);border-color:var(--primary);color:#fff}
+  .copy-btn.primary-copy:hover{background:var(--primary-d);border-color:var(--primary-d)}
+  .modal-foot{margin-top:22px;text-align:right}
+  .modal-foot button{border:0;border-radius:11px;padding:10px 24px;background:var(--primary);
+       color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+  .modal-foot button:hover{background:var(--primary-d)}
+
+  /* ---------- progress (loading) state ---------- */
+  .progress-wrap{padding:6px 0 2px}
+  .progress-track{height:10px;border-radius:999px;overflow:hidden;
+       background:rgba(0,113,227,.12)}
+  .progress-bar{height:100%;width:0%;border-radius:999px;
+       background:linear-gradient(90deg,#0071e3,#7b6bff,#af52de);
+       background-size:200% 100%;transition:width .45s ease;animation:bar-flow 1.4s linear infinite}
+  @keyframes bar-flow{to{background-position:-200% 0}}
+  .progress-label{text-align:center;color:var(--sub);font-size:13px;margin-top:14px;
+       min-height:22px;padding:0 6px;line-height:1.6}
+  .progress-label.quote{animation:quote-in .5s ease}
+  @keyframes quote-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .modal-error{margin-top:18px;padding:14px 16px;border-radius:12px;
+       background:rgba(255,59,48,.09);border:1px solid rgba(255,59,48,.28);
+       color:var(--err);font-size:14px;word-break:break-all}
+
+  /* ---------- footer ---------- */
+  footer{text-align:center;color:var(--sub);font-size:12px;padding:44px 20px 30px}
+  footer .love{color:var(--err)}
+
+  @media(max-width:600px){
+    .hero{padding-top:44px}
+    .item{grid-template-columns:38px 1fr;gap:12px}
+    .disk-icon{width:38px;height:38px}
+    .get-btn{grid-column:2;justify-self:start;margin-top:2px}
+    .brand .slogan{display:none}
+    .search-box button{padding:0 18px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <div class="mark"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
+      <div class="name">阿醒<em>盘搜</em></div>
+      <span class="slogan">好资源，一网打尽</span>
+    </div>
+    <div class="hd-actions">
+      <a class="hd-link" href="/">管理后台</a>
+      <button class="icon-btn" id="themeBtn" title="切换主题" aria-label="切换主题">🌙</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <h1>来个关键字 <span class="grad">一搜即达</span></h1>
+    <p>全网网盘资源一键聚合，电影、课程、文档全都有</p>
+    <div class="search-box">
+      <input id="kw" type="text" placeholder="输入关键词，例如：语文、易经、动漫数学…" autofocus>
+      <button id="btnSearch">搜索</button>
+    </div>
+    <div class="hot">
+      <span>热门：</span>
+      <a data-kw="语文">语文</a><a data-kw="数学">数学</a><a data-kw="英语">英语</a>
+      <a data-kw="动画">动画</a><a data-kw="小说">小说</a><a data-kw="教程">教程</a>
+    </div>
+  </section>
+
+  <div class="filter-bar" id="filterBar">
+    <button class="filter-btn active" data-cloud="quark">夸克</button>
+    <!-- 后续按需放出：
+    <button class="filter-btn" data-cloud="all">全部</button>
+    <button class="filter-btn" data-cloud="baidu">百度</button>
+    <button class="filter-btn" data-cloud="xunlei">迅雷</button>
+    <button class="filter-btn" data-cloud="aliyun">阿里</button>
+    <button class="filter-btn" data-cloud="uc">UC</button>
+    <button class="filter-btn" data-cloud="115">115</button>
+    <button class="filter-btn" data-cloud="123">123</button>
+    <button class="filter-btn" data-cloud="tianyi">天翼</button>
+    <button class="filter-btn" data-cloud="mobile">移动</button>
+    <button class="filter-btn" data-cloud="magnet">磁力</button>
+    -->
+  </div>
+
+  <div id="status"></div>
+  <div class="list" id="list"></div>
+  <div class="pagination" id="pagination" style="display:none">
+    <button id="prevPage">‹ 上一页</button>
+    <span class="page-info" id="pageInfo"></span>
+    <button id="nextPage">下一页 ›</button>
+  </div>
+
+  <div class="history-panel" id="historyPanel" style="display:none">
+    <h2>📦 我的分享（最近获取）<small id="clearHist">刷新</small></h2>
+    <div id="historyList"></div>
+  </div>
+</main>
+
+<div class="modal-overlay" id="shareModal">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div>
+        <h3 id="shareModalTitle">⏳ 正在获取中</h3>
+        <div class="sub" id="shareModalSub"></div>
+      </div>
+      <button class="modal-close" id="shareModalClose" aria-label="关闭">×</button>
+    </div>
+    <div id="shareModalBody"></div>
+    <div class="modal-foot"><button id="shareModalOk">好，知道了</button></div>
+  </div>
+</div>
+
+<footer>© <span id="year"></span> 阿醒盘搜 · 网盘资源搜索引擎 · Made with <span class="love">♥</span></footer>
+
+<script>
+const $ = s => document.querySelector(s);
+let curKw = '', curCloud = 'quark';
+const PAGE_SIZE = 10;
+let allResults = [], curPage = 1;
+$('#year').textContent = new Date().getFullYear();
+
+/* ---------- theme ---------- */
+(function(){
+  const saved = localStorage.getItem('aliso-theme');
+  const theme = saved || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', theme);
+  $('#themeBtn').textContent = theme === 'dark' ? '☀️' : '🌙';
+})();
+$('#themeBtn').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', cur);
+  localStorage.setItem('aliso-theme', cur);
+  $('#themeBtn').textContent = cur === 'dark' ? '☀️' : '🌙';
+};
+
+function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
+
+/* ---------- platform icons ---------- */
+const DISK = {
+  quark:{t:'夸',c:'#ff6a00'}, baidu:{t:'百',c:'#2b7fff'}, xunlei:{t:'迅',c:'#8b26d1'},
+  aliyun:{t:'阿',c:'#ff6a00'}, uc:{t:'UC',c:'#ff4d4f'}, '115':{t:'115',c:'#2b7fff'},
+  '123':{t:'123',c:'#00b4d8'}, tianyi:{t:'天',c:'#00a870'}, mobile:{t:'移',c:'#f5a623'},
+  pikpak:{t:'P',c:'#7b6bff'}, magnet:{t:'磁',c:'#8e8e93'}
+};
+function diskIcon(cloud){
+  const d = DISK[cloud] || {t:(cloud||'?').slice(0,2).toUpperCase(),c:'#8e8e93'};
+  return `<div class="disk-icon" style="background:linear-gradient(135deg,${d.c},${d.c}cc)">${esc(d.t)}</div>`;
+}
+
+/* ---------- search ---------- */
+async function doSearch(kw){
+  kw = (kw||'').trim();
+  if(!kw){ $('#kw').focus(); return; }
+  curKw = kw;
+  $('#kw').value = kw;
+  $('#status').innerHTML = '<div class="loading"><span class="spin"></span>正在全网搜索「'+esc(kw)+'」，首次启动约需几秒…</div>';
+  $('#list').innerHTML = '';
+  $('#btnSearch').disabled = true;
+  try{
+    const r = await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({q:kw, cloud:curCloud})});
+    const j = await r.json();
+    if(!j.success){ $('#status').innerHTML='<div class="empty"><div class="em-ico">⚠️</div>'+esc(j.message||'搜索失败')+'</div>'; return; }
+    $('#status').innerHTML = '<div class="status"><span>找到 <b>'+j.count+'</b> 条资源'+
+      (j.total?`（全网共 ${j.total} 条）`:'')+'</span><span>关键词：'+esc(kw)+'</span></div>';
+    if(!j.results.length){ $('#list').innerHTML='<div class="empty"><div class="em-ico">🔍</div>没有找到相关资源，换个关键词试试</div>';
+      $('#pagination').style.display='none'; return; }
+    allResults = j.results;
+    curPage = 1;
+    renderPage();
+  }catch(e){
+    $('#status').innerHTML='<div class="empty"><div class="em-ico">⚠️</div>搜索异常：'+esc(e.message)+'</div>';
+  }finally{ $('#btnSearch').disabled=false; }
+}
+
+function renderPage(){
+  const total = allResults.length;
+  const pages = Math.ceil(total / PAGE_SIZE);
+  const start = (curPage - 1) * PAGE_SIZE;
+  const items = allResults.slice(start, start + PAGE_SIZE);
+
+  $('#list').innerHTML = items.map((it, i) => {
+    const idx = start + i;  // 在 allResults 中的全局索引
+    return `
+    <div class="item" id="item-${idx}">
+      ${diskIcon(it.cloud)}
+      <div class="item-body">
+        <div class="item-title">${esc(it.note)}</div>
+        <div class="item-meta">
+          <span>${esc(it.cloud_name)}</span>
+          <span class="dot"></span>
+          <span class="chk chk-pending" id="chk-${idx}" title="正在检测链接有效性">🔄 检测中</span>
+          ${it.date?`<span class="dot"></span><span>${esc(it.date)}</span>`:''}
+        </div>
+      </div>
+      <button class="get-btn" id="btn-${idx}" onclick="getResource(${idx})">⚡ 获取资源</button>
+      <div class="result-link" id="ok-${idx}"></div>
+      <div class="result-err" id="err-${idx}"></div>
+    </div>`;
+  }).join('');
+
+  window._items = allResults;
+  // 分页控件
+  $('#pagination').style.display = pages > 1 ? 'flex' : 'none';
+  $('#pageInfo').textContent = `第 ${curPage} / ${pages} 页 · 共 ${total} 条`;
+  $('#prevPage').disabled = curPage <= 1;
+  $('#nextPage').disabled = curPage >= pages;
+  // 异步检测当前页链接（不阻塞渲染）
+  checkPageLinks(items, start);
+}
+
+async function checkPageLinks(items, offset){
+  if(!items.length) return;
+  try{
+    const r = await fetch('/api/check-links',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({items: items.map(it=>({url:it.url, cloud:it.cloud}))})});
+    const j = await r.json();
+    if(!j.success) return;
+    items.forEach((it, i) => {
+      const idx = offset + i;
+      const el = $('#chk-'+idx);
+      if(!el) return;
+      const res = j.results[it.url];
+      if(!res){ el.className='chk chk-unc'; el.textContent='❓ 未判定'; return; }
+      if(res.state==='ok'){ el.className='chk chk-ok'; el.textContent='✅ 有效'; el.title=res.summary||'链接有效'; }
+      else if(res.state==='bad'){ el.className='chk chk-bad'; el.textContent='❌ 失效'; el.title=res.summary||'链接已失效'; }
+      else { el.className='chk chk-unc'; el.textContent='❓ 未判定'; el.title=res.summary||'无法确定'; }
+    });
+  }catch(e){ /* 检测失败不影响主流程，保留"检测中"或改未判定 */
+    items.forEach((it,i)=>{const el=$('#chk-'+(offset+i));
+      if(el){el.className='chk chk-unc';el.textContent='❓ 未判定';}});
+  }
+}
+
+async function getResource(i){
+  const it = window._items[i];
+  const btn = $('#btn-'+i);
+  btn.disabled = true; btn.textContent = '转存中…';
+  $('#ok-'+i).style.display='none'; $('#err-'+i).style.display='none';
+
+  // 立即弹出进度条弹窗
+  showProgressModal(it);
+  try{
+    const r = await fetch('/api/get-resource',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({url:it.url,note:it.note})});
+    const j = await r.json();
+    if(j.success && j.shares && j.shares.length){
+      const box = $('#ok-'+i);
+      box.innerHTML = '✅ 已转存到你的网盘：<br>' + j.shares.map(s=>
+        `<a href="${esc(s.share_url)}" target="_blank" rel="noopener">${esc(s.share_url)}</a>`
+      ).join('<br>');
+      box.style.display='block';
+      btn.textContent='✓ 已获取'; btn.classList.add('done');
+      loadHistory();
+      // 进度条走到 100%，稍作停顿再切到成功状态
+      setProgress(100, '资源处理完成');
+      setTimeout(()=>showShareModal(j.shares, j.cached, it), 450);
+    }else{
+      btn.disabled=false; btn.textContent='⚡ 重试';
+      showShareError(j.message||'获取失败');
+    }
+  }catch(e){
+    btn.disabled=false; btn.textContent='⚡ 重试';
+    showShareError('请求异常：'+e.message);
+  }
+}
+
+async function loadHistory(){
+  try{
+    const r = await fetch('/api/get-history');
+    const j = await r.json();
+    const hist = j.history||[];
+    if(!hist.length) return;
+    $('#historyPanel').style.display='block';
+    $('#historyList').innerHTML = hist.map(h=>`
+      <div class="hist-item">
+        <b>${esc(h.title)}</b><br>
+        <a href="${esc(h.share_url)}" target="_blank" rel="noopener">${esc(h.share_url)}</a>
+        <span class="t">${esc(h.time)}</span>
+      </div>`).join('');
+  }catch(e){}
+}
+
+/* ---------- share modal ---------- */
+let progressTimer = null, quoteTimer = null, progressVal = 0;
+const QUOTES = [
+  '生活明朗，万物可爱，未来可期。',
+  '每一次努力，都在为梦想积蓄力量。',
+  '越努力，越幸运；越自律，越自由。',
+  '星光不问赶路人，时光不负有心人。',
+  '把今天过好，就是对未来最好的承诺。',
+  '种一棵树最好的时间是十年前，其次是现在。',
+  '你若盛开，清风自来；你若精彩，天自安排。',
+  '不为失败找借口，只为成功找方法。',
+  '再高的山峰，也能一步步登顶。',
+  '保持热爱，奔赴山海。',
+  '平凡的日子里，也有闪闪发光的瞬间。',
+  '所有的惊喜，都是长久努力的伏笔。',
+  '愿你在追梦的路上，眼里有光，心中有火。',
+  '不积跬步，无以至千里；不积小流，无以成江海。',
+  '今天多一份坚持，明天多一份从容。'
+];
+let quoteIdx = Math.floor(Math.random()*QUOTES.length);
+function showQuote(){
+  const el = $('#progressLabel');
+  if(!el) return;
+  quoteIdx = (quoteIdx + 1) % QUOTES.length;
+  el.textContent = '“ ' + QUOTES[quoteIdx] + ' ”';
+  el.classList.remove('quote');
+  void el.offsetWidth;   // 触发动画重放
+  el.classList.add('quote');
+}
+function setProgress(pct){
+  progressVal = pct;
+  const bar = $('#progressBar');
+  if(bar) bar.style.width = pct + '%';
+}
+function showProgressModal(it){
+  $('#shareModalTitle').textContent = '⏳ 正在获取中，请稍后';
+  $('#shareModalSub').textContent = '「' + esc((it.note||'').slice(0,28)) + '」';
+  $('#shareModalBody').innerHTML =
+    '<div class="progress-wrap">' +
+      '<div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>' +
+      '<div class="progress-label" id="progressLabel"></div>' +
+    '</div>';
+  $('#shareModalOk').style.display = 'none';  // 处理中先隐藏"知道了"
+  $('#shareModal').style.display = 'flex';
+  // 格言：先显示一条，之后每 3 秒换一条
+  quoteIdx = Math.floor(Math.random()*QUOTES.length);
+  showQuote();
+  clearInterval(quoteTimer);
+  quoteTimer = setInterval(showQuote, 3000);
+  // 模拟进度：逐步逼近 90%，停在接近完成处等待真实结果
+  progressVal = 0; setProgress(6);
+  clearInterval(progressTimer);
+  progressTimer = setInterval(()=>{
+    let step;
+    if(progressVal < 40) step = 4 + Math.random()*4;
+    else if(progressVal < 75) step = 2 + Math.random()*3;
+    else step = 0.8 + Math.random();
+    setProgress(Math.min(90, progressVal + step));
+    if(progressVal >= 90) clearInterval(progressTimer);
+  }, 600);
+}
+function showShareModal(shares, cached, it){
+  clearInterval(progressTimer); clearInterval(quoteTimer);
+  $('#shareModalTitle').textContent = '✅ 获取成功';
+  $('#shareModalSub').textContent = cached
+    ? '该资源此前已转存过，已找到以下分享链接'
+    : '资源已转存到你的网盘，分享链接如下';
+  $('#shareModalBody').innerHTML = shares.map(s=>{
+    const name = s.title || (it&&it.note) || '分享资源';
+    const both = name + '\n' + s.share_url;   // 名称 + URL
+    return `
+    <div class="share-card">
+      <div class="s-title">📁 ${esc(name)}</div>
+      <div class="share-row">
+        <a href="${esc(s.share_url)}" target="_blank" rel="noopener">${esc(s.share_url)}</a>
+      </div>
+      <div class="copy-actions">
+        <button class="copy-btn primary-copy" data-copy="${esc(both)}">📋 复制名称 + 链接</button>
+        <button class="copy-btn" data-copy="${esc(s.share_url)}">🔗 复制链接</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('#shareModalBody').querySelectorAll('.copy-btn').forEach(b=>{
+    b.onclick = ()=>copyShare(b, b.dataset.copy);
+  });
+  $('#shareModalOk').style.display = '';
+  $('#shareModal').style.display = 'flex';
+}
+function showShareError(msg){
+  clearInterval(progressTimer); clearInterval(quoteTimer);
+  $('#shareModalTitle').textContent = '❌ 获取失败';
+  $('#shareModalSub').textContent = '转存未能完成，请重试或换一条资源';
+  $('#shareModalBody').innerHTML = '<div class="modal-error">'+esc(msg)+'</div>';
+  $('#shareModalOk').style.display = '';
+  $('#shareModal').style.display = 'flex';
+}
+function closeShareModal(){ clearInterval(progressTimer); clearInterval(quoteTimer); $('#shareModal').style.display='none'; }
+function copyShare(btn, url){
+  const done = ()=>{const t=btn.textContent;btn.textContent='已复制';setTimeout(()=>btn.textContent=t,1500);};
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(done).catch(()=>fallbackCopy(url,done));
+  }else{ fallbackCopy(url,done); }
+}
+function fallbackCopy(url, done){
+  const ta=document.createElement('textarea');ta.value=url;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');done();}catch(e){}finally{document.body.removeChild(ta);}
+}
+$('#shareModalClose').onclick = closeShareModal;
+$('#shareModalOk').onclick = closeShareModal;
+$('#shareModal').addEventListener('click',e=>{if(e.target===$('#shareModal'))closeShareModal();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeShareModal();});
+
+/* ---------- bind events ---------- */
+$('#prevPage').onclick = ()=>{ if(curPage>1){ curPage--; renderPage(); window.scrollTo({top:0,behavior:'smooth'}); } };
+$('#nextPage').onclick = ()=>{ curPage++; renderPage(); window.scrollTo({top:0,behavior:'smooth'}); };
+$('#btnSearch').onclick = ()=>doSearch($('#kw').value);
+$('#kw').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch($('#kw').value)});
+document.querySelectorAll('.hot a').forEach(a=>{a.onclick=()=>doSearch(a.dataset.kw)});
+document.querySelectorAll('.filter-btn').forEach(b=>{
+  b.onclick=()=>{
+    document.querySelectorAll('.filter-btn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+    curCloud = b.dataset.cloud;
+    if(curKw) doSearch(curKw);
+  };
+});
+$('#clearHist').onclick = loadHistory;
+loadHistory();
+</script>
+</body>
+</html>

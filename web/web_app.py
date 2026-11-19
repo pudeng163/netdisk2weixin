@@ -6,8 +6,11 @@
 import os
 import json
 import threading
+import time
+import re
 from datetime import datetime
 
+import httpx
 from flask import Flask, render_template, request, jsonify
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
@@ -15,8 +18,17 @@ app = Flask(__name__, template_folder="templates", static_folder="static")
 CONFIG_FILE = os.path.join("data", "web_config.json")
 LOG_FILE = os.path.join("data", "logs", "web_run.log")
 PREVIEW_CACHE_FILE = os.path.join("data", "preview_cache.json")
+# 一键获取资源：转存结果历史（供页面展示"我的分享"）
+GET_RESOURCE_HISTORY = os.path.join("data", "get_resource_history.json")
+# 正在处理的任务状态（内存），key=task_id
+TASK_STATUS = {}
+TASK_LOCK = threading.Lock()
 
 from adapters import ADAPTERS
+from core.config import (get_pansou_api_url, get_pansou_health_url,
+                         get_web_folder_fid, get_yinliu_files,
+                         load_config as load_full_config)
+from core import pansou_launcher, pansou_check
 
 
 def ensure_dirs():
@@ -88,17 +100,49 @@ def clear_preview_cache():
 
 
 def run_adapter(platform, kw, include, exclude, count, preview_only=False,
-                selected_items=None):
+                selected_items=None, check_links=None,
+                folder_fid_override=None, skip_feishu=False, skip_bitable=False,
+                yinliu_files_override=None):
     """在线程中运行适配器，返回结果 dict。"""
     if platform not in ADAPTERS:
         return {"code": 400, "message": f"未知平台: {platform}"}
     try:
-        return ADAPTERS[platform](count=count, kw=kw, include=include,
-                                  exclude=exclude, preview_only=preview_only,
-                                  selected_items=selected_items)
+        import inspect
+        params = inspect.signature(ADAPTERS[platform]).parameters
+        kwargs = dict(count=count, kw=kw, include=include,
+                      exclude=exclude, preview_only=preview_only,
+                      selected_items=selected_items)
+        # 只有支持 check_links 的适配器（quark/xunlei）才透传
+        if check_links is not None and "check_links" in params:
+            kwargs["check_links"] = check_links
+        # web 转存专用：目标文件夹覆盖 + 关闭飞书（仅 quark 支持）
+        if folder_fid_override is not None and "folder_fid_override" in params:
+            kwargs["folder_fid_override"] = folder_fid_override
+        if skip_feishu and "skip_feishu" in params:
+            kwargs["skip_feishu"] = True
+        if skip_bitable and "skip_bitable" in params:
+            kwargs["skip_bitable"] = True
+        # web 转存专用：覆盖引流文件列表（如只上传 PDF，跳过视频）
+        if yinliu_files_override is not None and "yinliu_files_override" in params:
+            kwargs["yinliu_files_override"] = yinliu_files_override
+        return ADAPTERS[platform](**kwargs)
     except Exception as e:
         log_run(f"任务执行失败: {e}", "ERROR")
         return {"code": 500, "message": str(e)}
+
+
+def _web_yinliu_pdf_only():
+    """web 转存专用：只保留引流 PDF，过滤掉视频等其它引流文件。
+
+    视频经 kuake CLI 处理约 15 秒，明显拖慢出分享链接。解析失败时返回空列表，
+    宁可不传引流文件也绝不回退到上传视频。
+    """
+    try:
+        files = get_yinliu_files(load_full_config())
+        return [p for p in files if os.path.splitext(p)[1].lower() == ".pdf"]
+    except Exception as e:
+        log_run(f"解析引流 PDF 失败: {e}", "ERROR")
+        return []
 
 
 @app.route("/")
@@ -239,6 +283,216 @@ def get_logs():
         return jsonify({"success": True, "logs": "暂无日志"})
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
+
+
+# =====================================================================
+# 一键获取资源（aliso.vip 风格搜索页）
+# 搜索走 PanSou；点"获取资源"走 quark.run(selected_items) 转存到自己的网盘
+# =====================================================================
+
+@app.route("/search")
+def search_page():
+    """aliso.vip 风格的网盘搜索页。"""
+    return render_template("search.html")
+
+
+def _ensure_pansou():
+    """确保 PanSou 服务在线，返回 (ok, message)。"""
+    try:
+        ok, count, _ = pansou_launcher.probe_health()
+        if ok and count > 0:
+            return True, f"就绪（{count} 插件）"
+        r = pansou_launcher.start(wait=90)
+        if r.get("ok"):
+            ok2, count2, _ = pansou_launcher.probe_health()
+            return True, f"已启动（{count2} 插件）"
+        return False, r.get("message", "启动失败")
+    except Exception as e:
+        return False, str(e)
+
+
+@app.route("/api/search", methods=["GET", "POST"])
+def api_search():
+    """调 PanSou 搜索，返回按平台分组的资源列表。"""
+    try:
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            kw = (data.get("q") or data.get("kw") or "").strip()
+            cloud = (data.get("cloud") or "quark").strip()
+        else:
+            kw = (request.args.get("q") or request.args.get("kw") or "").strip()
+            cloud = (request.args.get("cloud") or "quark").strip()
+        if not kw:
+            return jsonify({"success": False, "message": "请输入搜索关键词"}), 400
+
+        ok, msg = _ensure_pansou()
+        if not ok:
+            return jsonify({"success": False, "message": f"搜索服务不可用：{msg}"}), 503
+
+        params = {"kw": kw}
+        if cloud and cloud != "all":
+            params["cloud_types"] = cloud
+        resp = httpx.get(get_pansou_api_url(), params=params, timeout=120)
+        j = resp.json()
+        merged = (j.get("data") or {}).get("merged_by_type") or {}
+        total = (j.get("data") or {}).get("total", 0)
+
+        # 平台中文名映射
+        platform_names = {
+            "quark": "夸克", "baidu": "百度", "xunlei": "迅雷", "aliyun": "阿里",
+            "uc": "UC", "115": "115", "123": "123", "tianyi": "天翼",
+            "mobile": "移动", "pikpak": "PikPak", "magnet": "磁力",
+        }
+        results = []
+        seen = set()
+        for ct, arr in merged.items():
+            for x in arr or []:
+                url = (x.get("url") or "").strip()
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                note = re.sub(r"https?://\S+", " ", x.get("note") or "")
+                note = re.sub(r"\s+", " ", note).strip() or url
+                results.append({
+                    "note": note,
+                    "url": url,
+                    "cloud": ct,
+                    "cloud_name": platform_names.get(ct, ct),
+                    "date": x.get("date") or x.get("updated_at") or "",
+                })
+        return jsonify({"success": True, "kw": kw, "total": total,
+                        "count": len(results), "results": results})
+    except Exception as e:
+        log_run(f"搜索异常: {e}", "ERROR")
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/check-links", methods=["POST"])
+def api_check_links():
+    """批量检测搜索结果的原链接有效性（基于 PanSou /api/check/links）。
+
+    请求体: {"items": [{"url": ..., "cloud": ...}, ...]}
+    返回:   {"success": True, "results": {url: {"state": ..., "summary": ...}}}
+    state 取值为 ok / bad / uncertain；未判定(uncertain)按放行处理。
+    """
+    try:
+        data = request.get_json(silent=True) or {}
+        items = data.get("items") or []
+        # 按网盘类型分组，分别调用以支持不同 disk_type 的检测
+        groups = {}
+        for it in items:
+            url = (it.get("url") or "").strip()
+            if not url:
+                continue
+            cloud = (it.get("cloud") or "quark").strip() or "quark"
+            groups.setdefault(cloud, []).append(url)
+
+        results = {}
+        for cloud, urls in groups.items():
+            states = pansou_check.check_links(urls, disk_type=cloud)
+            for url, (state, summary) in states.items():
+                results[url] = {"state": state, "summary": summary}
+        return jsonify({"success": True, "results": results})
+    except Exception as e:
+        log_run(f"链接检测异常: {e}", "ERROR")
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+def _load_get_history():
+    try:
+        if os.path.exists(GET_RESOURCE_HISTORY):
+            with open(GET_RESOURCE_HISTORY, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return []
+
+
+def _save_get_history(records):
+    try:
+        with open(GET_RESOURCE_HISTORY, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        log_run(f"保存获取历史失败: {e}", "ERROR")
+
+
+@app.route("/api/get-resource", methods=["POST"])
+def api_get_resource():
+    """点击"获取资源"：转存单条资源到自己的夸克网盘，返回自己的分享链接。"""
+    try:
+        data = request.get_json(silent=True) or {}
+        url = (data.get("url") or "").strip()
+        note = (data.get("note") or "").strip()
+        if not url or "pan.quark.cn" not in url:
+            return jsonify({"success": False,
+                            "message": "仅支持夸克网盘链接（pan.quark.cn）"}), 400
+
+        # 幂等：若该资源此前已成功转存过，直接回显已有链接，不重复转存/推送
+        # （否则适配器会按"已推送"过滤掉，导致 share_results 为空、误报成功文案）
+        hist = _load_get_history()
+        cached = [h for h in hist if (h.get("original_url") or "").strip() == url
+                  and h.get("share_url")]
+        if cached:
+            out = [{
+                "title": h.get("title") or note,
+                "share_url": h.get("share_url"),
+                "original_url": h.get("original_url") or url,
+                "time": h.get("time", ""),
+            } for h in cached]
+            return jsonify({"success": True, "shares": out, "cached": True,
+                            "message": "该资源此前已转存，为你显示已有分享链接"})
+
+        # 只转存夸克；单条即可
+        item = {"url": url, "note": note or url}
+        log_run(f"获取资源: {item['note'][:50]} | {url}")
+
+        # 关闭 PanSou 预检：搜索结果本身已标注有效，且 check_links 常误判
+        # 真失效的链接会让转存步骤自然报错，无需前置拦截
+        result = run_adapter("quark", count=1, kw=None, include=[],
+                             exclude=[], preview_only=False,
+                             selected_items=[item], check_links=False,
+                             folder_fid_override=get_web_folder_fid(),
+                             skip_feishu=True, skip_bitable=True,
+                             yinliu_files_override=_web_yinliu_pdf_only())
+        shares = [r for r in (result.get("share_results") or [])
+                  if isinstance(r, dict) and r.get("share_url")]
+        if not shares:
+            code = result.get("code", 200)
+            # code=200 说明转存流程本身跑完但没生成链接（多为重复提交/已失效），
+            # 不能用适配器的成功文案当错误显示
+            if code == 200:
+                msg = "转存完成但未生成分享链接，资源可能已被转存过或已失效，请换一条重试"
+            else:
+                msg = result.get("message") or "转存失败"
+            return jsonify({"success": False, "message": msg, "code": code,
+                            "dead_count": result.get("dead_count", 0)}), 200
+
+        out = []
+        for s in shares:
+            rec = {
+                "title": s.get("title") or note,
+                "share_url": s.get("share_url"),
+                "original_url": s.get("original_url") or url,
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            out.append(rec)
+
+        # 写入历史（最近 200 条）
+        hist = _load_get_history()
+        hist = out + hist
+        _save_get_history(hist[:200])
+
+        return jsonify({"success": True, "shares": out,
+                        "message": f"已转存 {len(out)} 个到我的夸克网盘"})
+    except Exception as e:
+        log_run(f"获取资源异常: {e}", "ERROR")
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/get-history", methods=["GET"])
+def api_get_history():
+    """列出最近"我的分享"历史。"""
+    return jsonify({"success": True, "history": _load_get_history()})
 
 
 def start_web(port=5003):
