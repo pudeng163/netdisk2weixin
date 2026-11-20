@@ -92,6 +92,8 @@ def main():
                     help="资源所在目录（默认用脚本预设 FOLDER）")
     ap.add_argument("--with-fid", default=None,
                     help="额外打包进每个分享链接的 fid（默认用脚本预设 WITH_FID）")
+    ap.add_argument("--filter", default=None,
+                    help="只分享名称含指定关键词的资源，多个用逗号分隔（OR 关系），如 上,期中")
     ap.add_argument("--no-with-fid", action="store_true",
                     help="不打包额外 fid（例如切换账号1时）")
     args = ap.parse_args()
@@ -108,6 +110,9 @@ def main():
            "--account", account, "--folder", folder]
     if with_fid:
         cmd += ["--with-fid", with_fid]
+    if args.filter:
+        cmd += ["--filter", args.filter]
+
     cmd += ["--no-yinliu"]
     if no_feishu_to_share:
         cmd += ["--no-feishu"]

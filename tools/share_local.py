@@ -194,11 +194,40 @@ def filter_unpushed(dirs, pushed):
     return [d for d in dirs if _norm(d) not in pushed]
 
 
+def select_unpushed(kuake_cli, folder, record_file, with_fid, keywords=None):
+    """列目录 → 排除被 --with-fid 打包的目录 → 查重 →（可选）关键词筛选。
+
+    返回 (unpushed, total)：
+      - unpushed：命中的「未推送」目录名列表（关键词为空时即全部未推送）
+      - total：目录总数
+    目录为空时 unpushed 为 []、total 为 0。
+    """
+    extra_fids_pre = [x.strip() for x in (with_fid or "").split(",") if x.strip()]
+    dirs = list_dirs(kuake_cli, folder)
+    if extra_fids_pre:
+        # 排除被 --with-fid 打包的目录本身，避免单独再分享它
+        extra_names = {d.get("file_name") for d in list_dirs_raw(kuake_cli, folder)
+                       if d.get("fid") in extra_fids_pre}
+        if extra_names:
+            dirs = [d for d in dirs if d not in extra_names]
+    total = len(dirs)
+    if not dirs:
+        return [], 0
+    pushed = load_pushed_titles(record_file)
+    unpushed = filter_unpushed(dirs, pushed)
+    if keywords:
+        unpushed = [d for d in unpushed if any(k in d for k in keywords)]
+    return unpushed, total
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--names", nargs="*", default=[], help="要分享的目录名（精确匹配）")
     ap.add_argument("--list", action="store_true", help="仅列出目录名")
     ap.add_argument("--random", type=int, metavar="N", help="随机选 N 个未推送的目录推送")
+    ap.add_argument("--filter", type=str, default=None, metavar="KW",
+                    help="只分享名称里包含指定关键词的资源，多个关键词用逗号分隔（OR 关系），"
+                         "例如 --filter 上,期中；与 --random 同时用时从命中项里随机抽 N 个")
     ap.add_argument("--seed", type=int, default=None, help="随机种子（可复现）")
     ap.add_argument("--account", type=int, default=1, metavar="N",
                     help="夸克账号编号：1=KUAKE_COOKIE（默认），2=KUAKE_COOKIE_2，以此类推")
@@ -257,27 +286,22 @@ def main():
             print(n)
         return
 
-    if not args.names and args.random is None:
+    if not args.names and args.random is None and not args.filter:
         ap.print_help()
         sys.exit(1)
 
-    # 随机模式：列目录 → 查重 → 随机选 N 个
+    # 关键词筛选（OR 关系）：从「未推送」目录里挑出名称含任一关键词的
+    keywords = [k.strip() for k in (args.filter or "").split(",") if k.strip()] or None
+
+    # 随机模式：列目录 → 查重 →（关键词筛选）→ 随机选 N 个
     if args.random is not None:
-        extra_fids_pre = [x.strip() for x in (args.with_fid or "").split(",") if x.strip()]
-        dirs = list_dirs(kuake_cli, args.folder)
-        if extra_fids_pre:
-            # 排除被 --with-fid 打包的目录本身，避免单独再分享它
-            extra_names = {d.get("file_name") for d in list_dirs_raw(kuake_cli, args.folder)
-                           if d.get("fid") in extra_fids_pre}
-            if extra_names:
-                dirs = [d for d in dirs if d not in extra_names]
-                log_print(f"已排除合并分享目录: {', '.join(extra_names)}")
-        if not dirs:
+        unpushed, total = select_unpushed(kuake_cli, args.folder, record_file,
+                                          args.with_fid, keywords)
+        if total == 0:
             log_print("目录列表为空", "ERROR")
             sys.exit(2)
-        pushed = load_pushed_titles(record_file)
-        unpushed = filter_unpushed(dirs, pushed)
-        log_print(f"目录总数 {len(dirs)}，已推送 {len(dirs) - len(unpushed)}，未推送 {len(unpushed)}")
+        log_print(f"目录总数 {total}，未推送 {len(unpushed)}"
+                  + (f"，关键词[{','.join(keywords)}]命中 {len(unpushed)} 个" if keywords else ""))
         if args.seed is not None:
             random.seed(args.seed)
         if len(unpushed) < args.random:
@@ -287,6 +311,20 @@ def main():
             log_print("没有可推送的未推送目录", "ERROR")
             sys.exit(2)
         log_print("随机选中:\n  " + "\n  ".join(args.names), "INFO")
+    # 仅关键词筛选（不带 --random）：直接分享全部命中的未推送目录
+    elif keywords:
+        unpushed, total = select_unpushed(kuake_cli, args.folder, record_file,
+                                          args.with_fid, keywords)
+        if total == 0:
+            log_print("目录列表为空", "ERROR")
+            sys.exit(2)
+        if not unpushed:
+            log_print(f"没有匹配关键词[{','.join(keywords)}]的未推送目录", "ERROR")
+            sys.exit(2)
+        log_print(f"目录总数 {total}，关键词筛选[{','.join(keywords)}]: "
+                  f"命中 {len(unpushed)} 个未推送", "INFO")
+        args.names = unpushed
+        log_print("筛选选中:\n  " + "\n  ".join(args.names), "INFO")
 
     # 引流文件
     yinliu_files = []

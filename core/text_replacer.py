@@ -168,7 +168,7 @@ def extract_links(text):
 
 
 async def _save_and_share_quark(url, password, folder_fid, kuake_cli, pdf_path="",
-                                folder_path=""):
+                                folder_path="", extra_fid=""):
     from adapters.quark import (QuarkPanFileManager, _upload_yinliu_files,
                                 clean_yinliu_after_save,
                                 _resolve_top_fids_to_paths)
@@ -201,15 +201,23 @@ async def _save_and_share_quark(url, password, folder_fid, kuake_cli, pdf_path="
             top_paths = _resolve_top_fids_to_paths(kuake_cli, folder_fid, file_ids)
             if top_paths:
                 log_print(f"开始清理转存内容中的引流文件（{len(top_paths)} 个顶层条目）...", "INFO")
-                # 排除我们自己的引流 PDF 名，避免刚上传的 99999.pdf 被误删
-                pdf_name = (os.path.splitext(os.path.basename(pdf_path))[0]
-                            if pdf_path else "")
-                cleanup_excludes = [pdf_name] if pdf_name else None
+                # 排除我们自己的引流文件名，避免刚上传的 99999.pdf 等被误删。
+                # pdf_path 可能是 str 或 list（多个引流文件），统一取各自 basename。
+                if isinstance(pdf_path, str):
+                    pdf_basenames = [os.path.basename(pdf_path)] if pdf_path else []
+                else:
+                    pdf_basenames = [os.path.basename(p) for p in (pdf_path or []) if p]
+                cleanup_excludes = pdf_basenames or None
                 cleanup_result = clean_yinliu_after_save(
                     kuake_cli, top_paths, filter_cfg, excludes=cleanup_excludes)
-                log_print(
-                    f"引流清理完成: 删除 {len(cleanup_result.get('deleted', []))} 个",
-                    "SUCCESS" if cleanup_result.get("deleted") else "INFO")
+                if cleanup_result.get("need_confirm"):
+                    n = len(cleanup_result.get("pending", []))
+                    log_print(f"待删条目 {n} 个，超过阈值，已暂停删除。"
+                              f"清单: {cleanup_result.get('pending_file')}", "WARNING")
+                else:
+                    log_print(
+                        f"引流清理完成: 删除 {len(cleanup_result.get('deleted', []))} 个",
+                        "SUCCESS" if cleanup_result.get("deleted") else "INFO")
             else:
                 log_print("未能解析转存条目的路径，跳过引流清理", "WARNING")
         except Exception as e:
@@ -220,15 +228,42 @@ async def _save_and_share_quark(url, password, folder_fid, kuake_cli, pdf_path="
 
     await asyncio.sleep(random.uniform(1, 3))
 
+    # ── 附带 fid：若有，先逐个校验存在性，存在的才打包进分享链接
+    #    （作为引流/防失联目录）；fid 不存在/不可访问则忽略，全部无效
+    #    或全部未提供时，回退为上传引流文件。
+    share_fids = list(file_ids)
+    extra_fid_effective = False
+    if extra_fid:
+        extra_list = [x.strip() for x in str(extra_fid).split(",") if x.strip()]
+        valid_extra = []
+        for fid in extra_list:
+            try:
+                ok = await manager.fid_exists(fid)
+            except Exception:
+                ok = False
+            if ok:
+                valid_extra.append(fid)
+            else:
+                log_print(f"附带 fid 不存在或不可访问，已忽略: {fid}", "WARNING")
+        if valid_extra:
+            share_fids += valid_extra
+            extra_fid_effective = True
+            log_print(f"附带 fid 已加入分享（共 {len(valid_extra)} 个，已校验存在）", "INFO")
+        elif extra_list:
+            log_print("所有附带 fid 均无效，回退为上传引流文件", "WARNING")
+
     share_result = await manager.share_run(
-        file_ids, folder_id=folder_fid,
+        share_fids, folder_id=folder_fid,
         url_type=1, expired_type=1,
         password="", traverse_depth=0
     )
 
     yinliu_files = [pdf_path] if isinstance(pdf_path, str) else list(pdf_path or [])
     yinliu_files = [p for p in yinliu_files if p and os.path.exists(p)]
-    if yinliu_files:
+    if extra_fid_effective:
+        if yinliu_files:
+            log_print("已使用（校验通过的）附带 fid 引流，跳过上传引流文件", "INFO")
+    elif yinliu_files:
         title = share_result.get("title", "unknown")
         _upload_yinliu_files(kuake_cli, yinliu_files, title, folder_path)
 
@@ -289,7 +324,7 @@ def _save_and_share_baidu(url, password, target_folder):
     }
 
 
-async def run_from_text(text, save_results=False, push_wechat=False):
+async def run_from_text(text, save_results=False, push_wechat=False, with_fid=None):
     config = load_config()
     links = extract_links(text)
 
@@ -334,7 +369,7 @@ async def run_from_text(text, save_results=False, push_wechat=False):
             if platform == "quark":
                 result = await _save_and_share_quark(
                     original_url, password, folder_fid, kuake_cli,
-                    pdf_path, folder_path
+                    pdf_path, folder_path, extra_fid=with_fid
                 )
                 sr = result["share_result"]
                 new_url = sr.get("share_url", "")

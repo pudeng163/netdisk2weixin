@@ -113,7 +113,7 @@ def batch_write_resources(config, items):
     for it in new_items:
         fields = {
             "资源名称": it.get("name", "未知"),
-            "资源链接": {"link": it.get("url", ""), "text": "下载链接"},
+            "资源链接": {"link": it.get("url", ""), "text": it.get("url", "") or "链接"},
             "文件大小": it.get("size", "") or "",
             "更新时间": it.get("update_time", "") or time.strftime("%Y-%m-%d"),
         }

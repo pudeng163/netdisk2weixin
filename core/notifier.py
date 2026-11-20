@@ -16,6 +16,9 @@ from .logger import log_print
 # 单条消息正文上限（企微 4096 字节硬上限，留安全余量）
 MAX_LEN = 3800
 
+# 企业微信推送统一附加的引流尾注（飞书不受影响）
+WECHAT_FOOTER = "网盘搜索网站：http://43.226.44.22:5003/search"
+
 
 def _get_share_url(share: dict) -> str:
     return share.get("share_url") or share.get("share_link") or ""
@@ -108,6 +111,9 @@ def _send_chunks(webhook_url, chunks, make_payload, label, add_page_marks=True):
         body = chunk
         if total > 1 and add_page_marks:
             body = f"[ {idx+1}/{total} ]\n\n" + chunk
+        # 仅企业微信推送在末尾附加引流尾注（飞书等其它通道不受影响）
+        if label == "企业微信" and WECHAT_FOOTER not in body:
+            body = f"{body}\n\n{WECHAT_FOOTER}"
         try:
             log_print(f"正在发送{label}通知到: {webhook_url[:50]}... ({idx+1}/{total})")
             resp = requests.post(webhook_url, json=make_payload(body.strip()), timeout=10)

@@ -75,7 +75,8 @@ class TestCleanupIntegration(unittest.TestCase):
     def test_own_pdf_excluded(self):
         """必须排除自己的引流 PDF，否则 99999.pdf 会被删掉。"""
         self.assertIn("cleanup_excludes", self.src)
-        self.assertIn("splitext", self.src)
+        # 现在排除项是各引流文件 basename（支持多个 PDF）
+        self.assertIn("basename", self.src)
 
     def test_respects_enabled_flag(self):
         self.assertIn('filter_cfg.get("enabled")', self.src)
@@ -99,7 +100,7 @@ class TestCleanupIntegration(unittest.TestCase):
         任意出现位置——所以从 `if pdf_path` 之后开始搜。
         """
         i_clean = self.src.find("clean_yinliu_after_save(")
-        i_upload = self.src.find("_upload_yinliu_pdf(", self.src.find("if pdf_path"))
+        i_upload = self.src.find("_upload_yinliu_files(", self.src.find("if pdf_path"))
         self.assertGreater(i_clean, 0)
         self.assertGreater(i_upload, 0)
         self.assertLess(i_clean, i_upload, "PDF 上传应在清理之后")

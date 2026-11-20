@@ -32,6 +32,13 @@ SHARE_TOTAL_FILE = str(SHARE_DIR / "share_url_total.txt")
 # 顺序推送游标文件（记录上次推到资源池的第几条）
 CURSOR_FILE = str(SHARE_DIR / "push_cursor.txt")
 
+# 删除确认阈值：单次待删条目数超过这个值，就不自动删，先把文件名清单
+# 交给用户确认（2026-11 因批量误删 1066 个文件进回收站而加的保护）。
+DELETE_CONFIRM_THRESHOLD = 30
+
+# 待确认删除清单的存放目录
+PENDING_DELETE_DIR = str(SHARE_DIR / "pending_delete")
+
 
 def _load_cursor() -> int:
     """读取上次顺序推送的游标位置（0-based）。游标文件不存在返回 0。"""
@@ -470,6 +477,30 @@ class QuarkPanFileManager:
                 share_url += f"?pwd={j['data']['passcode']}"
             return share_url, title, size
 
+    async def fid_exists(self, fid):
+        """校验某个 fid 是否存在于当前账号网盘（用于附带 fid 合法性检查）。
+
+        命中 file/info 接口：存在返回 status=200 且 data 非空；不存在/
+        不可访问返回 status=400（code=14001 fid is invalid）。网络异常时
+        保守返回 False，交由上层回退到上传引流文件。
+        """
+        if not fid:
+            return False
+        fid = str(fid).strip()
+        params = {"pr": "ucpro", "fr": "pc", "uc_param_str": "",
+                  "fid": fid, "pdir_fid": "0"}
+        try:
+            async with httpx.AsyncClient() as client:
+                timeout = httpx.Timeout(30.0, connect=30.0)
+                resp = await client.get(
+                    "https://drive-pc.quark.cn/1/clouddrive/file/info",
+                    params=params, headers=self.headers, timeout=timeout)
+                j = resp.json()
+        except Exception as e:
+            log_print(f"校验 fid 存在性异常: {fid} - {e}", "WARNING")
+            return False
+        return bool(j.get("status") == 200 and j.get("data"))
+
     async def share_run(self, share_fid, folder_id=None, url_type=1,
                         expired_type=1, password="", traverse_depth=2):
         try:
@@ -535,6 +566,15 @@ def _upload_yinliu_files(kuake_cli, file_paths, title="", folder_path=""):
     if not file_paths:
         return
 
+    # 单文件分享（title 含扩展名）没有可注入引流文件的目录。
+    # kuake 不支持把文件塞进另一个文件里，强行上传会报
+    # “目标位置不是一个目录”（PRE_UPLOAD_ERROR），且原代码用 os.system
+    # 不检查返回码会误报“已上传成功”。单文件分享无容器可注入，直接跳过。
+    title_base = os.path.basename(title) if title else ""
+    if title and "." in title_base:
+        log_print(f"分享为单文件（{title}），无法注入引流文件，跳过上传", "INFO")
+        return
+
     if title and folder_path:
         prefix = folder_path.rstrip("/") + "/" + title
     elif title:
@@ -551,8 +591,11 @@ def _upload_yinliu_files(kuake_cli, file_paths, title="", folder_path=""):
         cmd = f'{kuake_cli} upload "{path}" "{prefix}/{filename}"'
         log_print(f"执行: {cmd}", "DEBUG")
         try:
-            os.system(cmd)
-            uploaded += 1
+            rc = os.system(cmd)
+            if rc == 0:
+                uploaded += 1
+            else:
+                log_print(f"引流文件上传失败(rc={rc}): {filename}", "WARNING")
         except Exception as e:
             log_print(f"引流文件上传失败: {filename} - {e}", "WARNING")
     if uploaded:
@@ -721,8 +764,12 @@ def _write_clean_record(records, stats):
         with open(out_path, "a", encoding="utf-8") as f:
             f.write("=" * 70 + "\n")
             f.write(f"引流清理记录  {now:%Y-%m-%d %H:%M:%S}\n")
-            f.write(f"扫描 {stats.get('checked', 0)} 个文件，"
-                    f"删除 {stats.get('deleted', 0)} 个引流文件\n")
+            pending_n = stats.get("pending", 0)
+            summary = (f"扫描 {stats.get('checked', 0)} 个文件，"
+                       f"删除 {stats.get('deleted', 0)} 个引流文件")
+            if pending_n:
+                summary += f"，待确认 {pending_n} 个（未删除）"
+            f.write(summary + "\n")
             f.write("-" * 70 + "\n")
             for r in records:
                 size = r.get("size", 0) or 0
@@ -730,6 +777,8 @@ def _write_clean_record(records, stats):
                     if size < 1024 * 1024 else f"{size / 1024 / 1024:.1f}MB"
                 if r.get("deleted"):
                     flag = "[已删除]"
+                elif r.get("is_yinliu") and stats.get("pending"):
+                    flag = "[待确认]"
                 elif r.get("is_yinliu"):
                     flag = "[引流未删]"
                 elif r.get("is_dir"):
@@ -744,6 +793,77 @@ def _write_clean_record(records, stats):
     except Exception as e:
         log_print(f"写入引流清理记录失败: {e}", "WARNING")
         return None
+
+
+def _fmt_size(size):
+    size = size or 0
+    if size < 1024:
+        return f"{size}B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f}KB"
+    if size < 1024 * 1024 * 1024:
+        return f"{size / 1024 / 1024:.1f}MB"
+    return f"{size / 1024 / 1024 / 1024:.2f}GB"
+
+
+def _save_pending_deletes(pending, ctx=None):
+    """把待删清单落盘，返回文件路径。供人工确认后再执行删除。"""
+    try:
+        os.makedirs(PENDING_DELETE_DIR, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(PENDING_DELETE_DIR, f"pending_{stamp}.json")
+        payload = {
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "count": len(pending),
+            "context": ctx or {},
+            "items": [{"path": p.get("path", ""), "size": p.get("size", 0),
+                       "reason": p.get("reason", "")} for p in pending],
+        }
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        log_print(f"待确认删除清单已保存: {out_path}", "WARNING")
+        return out_path
+    except Exception as e:
+        log_print(f"保存待确认删除清单失败: {e}", "WARNING")
+        return None
+
+
+def _print_pending_list(pending, pending_file=None):
+    """在终端逐行打印待删文件名，方便人工核对。"""
+    log_print("=" * 60, "WARNING")
+    log_print(f"待删除条目 {len(pending)} 个，超过 {DELETE_CONFIRM_THRESHOLD} 个阈值，"
+              f"已暂停删除，请确认清单：", "WARNING")
+    for i, p in enumerate(pending, 1):
+        log_print(f"  {i:>3}. {os.path.basename(p.get('path', ''))}"
+                  f"  ({_fmt_size(p.get('size'))})  <{p.get('reason', '')}>", "WARNING")
+    if pending_file:
+        log_print(f"清单文件: {pending_file}", "WARNING")
+        log_print(f"确认无误后执行: python tools/confirm_delete.py --file \"{pending_file}\"",
+                  "WARNING")
+    log_print("=" * 60, "WARNING")
+
+
+def execute_pending_deletes(pending_file, kuake_cli=None):
+    """按清单文件执行删除。返回 {"deleted": [...], "failed": [...], "count": int}。"""
+    with open(pending_file, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    items = payload.get("items") or []
+    kuake_cli = kuake_cli or get_kuake_cli()
+    if not kuake_cli or not os.path.exists(kuake_cli):
+        raise RuntimeError(f"kuake CLI 不可用: {kuake_cli}")
+
+    deleted, failed = [], []
+    for it in items:
+        path = it.get("path") if isinstance(it, dict) else str(it)
+        if not path:
+            continue
+        if _kuake_delete(kuake_cli, path):
+            deleted.append(path)
+            log_print(f"已删除: {path}", "SUCCESS")
+        else:
+            failed.append(path)
+            log_print(f"删除失败: {path}", "WARNING")
+    return {"deleted": deleted, "failed": failed, "count": len(items)}
 
 
 def clean_yinliu_after_save(kuake_cli, top_paths, filter_cfg, excludes=None):
@@ -780,6 +900,8 @@ def clean_yinliu_after_save(kuake_cli, top_paths, filter_cfg, excludes=None):
     renamed = []
     checked = 0
     records = []
+    pending = []  # 判定为引流、等待删除的条目（含 record 引用，删除后回填状态）
+    pending_paths = set()
 
     def _excluded(name):
         base = os.path.basename(name)
@@ -823,21 +945,23 @@ def clean_yinliu_after_save(kuake_cli, top_paths, filter_cfg, excludes=None):
         )
 
         if is_yl:
-            log_print(f"发现引流文件: {path} | {reason}", "INFO")
-            ok = _kuake_delete(kuake_cli, path)
-            if ok:
-                deleted.append(path)
-                log_print(f"已删除: {path}", "SUCCESS")
-            else:
-                log_print(f"删除失败: {path}", "WARNING")
-            records.append({"path": path, "size": size, "is_yinliu": True,
-                            "deleted": bool(ok), "reason": reason,
-                            "is_dir": False})
+            log_print(f"命中引流规则: {path} | {reason}", "INFO")
+            rec = {"path": path, "size": size, "is_yinliu": True,
+                   "deleted": False, "reason": reason, "is_dir": False}
+            records.append(rec)
+            pending.append(rec)
+            pending_paths.add(path)
         else:
             records.append({"path": path, "size": size, "is_yinliu": False,
                             "deleted": False, "reason": "", "is_dir": is_dir})
 
     for top_path in top_paths:
+        # 守卫：kuake list 在异常 JSON（如 403/attestation 噪声）下可能返回
+        # 非字符串的 path，直接传给 os.path.basename 会抛 TypeError 导致整段
+        # 引流清理崩溃。这里跳过非法条目，保证主流程（转存/分享）不中断。
+        if not isinstance(top_path, str):
+            log_print(f"跳过非字符串顶层路径: {type(top_path)!r}", "WARNING")
+            continue
         info = _kuake_info(kuake_cli, top_path)
         is_dir = info.get("dir", True) if info else True
 
@@ -849,22 +973,48 @@ def clean_yinliu_after_save(kuake_cli, top_paths, filter_cfg, excludes=None):
         queue = [top_path]
         while queue:
             cur = queue.pop(0)
+            if not isinstance(cur, str):
+                continue
             entries = _kuake_list(kuake_cli, cur)
             for entry in entries:
-                checked += 1
                 path = entry.get("path", "")
+                if not isinstance(path, str):
+                    continue
+                checked += 1
                 size = entry.get("size", 0)
                 entry_is_dir = bool(entry.get("dir"))
                 _handle(path, size, is_dir=entry_is_dir)
-                # 改名/未删的目录继续下钻；已删的不用再进
-                if entry_is_dir and path not in deleted:
+                # 已判定待删的目录不用再下钻（子项会跟着一起删）
+                if entry_is_dir and path not in pending_paths:
                     queue.append(path)
+
+    # ── 删除闸门：候选超过阈值时一律不删，先给出清单等人工确认 ──
+    if len(pending) > DELETE_CONFIRM_THRESHOLD:
+        pending_file = _save_pending_deletes(pending, {
+            "checked": checked, "renamed": len(renamed)})
+        _print_pending_list(pending, pending_file)
+        _write_clean_record(records, {"checked": checked, "deleted": 0,
+                                      "renamed": len(renamed),
+                                      "pending": len(pending)})
+        return {"deleted": [], "renamed": renamed, "total": checked,
+                "need_confirm": True, "pending": [p["path"] for p in pending],
+                "pending_file": pending_file}
+
+    for rec in pending:
+        ok = _kuake_delete(kuake_cli, rec["path"])
+        if ok:
+            rec["deleted"] = True
+            deleted.append(rec["path"])
+            log_print(f"已删除: {rec['path']}", "SUCCESS")
+        else:
+            log_print(f"删除失败: {rec['path']}", "WARNING")
 
     log_print(f"引流清理完成：检查 {checked} 个，删除 {len(deleted)} 个，"
               f"改写联系方式 {len(renamed)} 个", "INFO")
     _write_clean_record(records, {"checked": checked, "deleted": len(deleted),
                                   "renamed": len(renamed)})
-    return {"deleted": deleted, "renamed": renamed, "total": checked}
+    return {"deleted": deleted, "renamed": renamed, "total": checked,
+            "need_confirm": False}
 
 
 # ---------------------------------------------------------------------------
@@ -875,8 +1025,7 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
                                 include=None, exclude=None, preview_only=False,
                                 selected_items=None, folder_fid="0",
                                 force=False, filter_cfg=None,
-                                check_links_arg=None,
-                                skip_feishu=False, skip_bitable=False):
+                                check_links_arg=None):
     # 引流文件列表：pdf_path 传 str（兼容旧调用）或 list
     yinliu_files = [pdf_path] if isinstance(pdf_path, str) else list(pdf_path or [])
     manager = QuarkPanFileManager(cookie=quark_cookie)
@@ -1050,8 +1199,13 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
             cleanup_result = clean_yinliu_after_save(
                 kuake_cli, all_top_paths, filter_cfg, excludes=cleanup_excludes,
             )
-            log_print(f"引流清理完成: 删除 {len(cleanup_result['deleted'])} 个",
-                      "SUCCESS" if cleanup_result["deleted"] else "INFO")
+            if cleanup_result.get("need_confirm"):
+                log_print(f"待删条目 {len(cleanup_result.get('pending', []))} 个，"
+                          f"超过阈值，已暂停删除。清单: {cleanup_result.get('pending_file')}",
+                          "WARNING")
+            else:
+                log_print(f"引流清理完成: 删除 {len(cleanup_result['deleted'])} 个",
+                          "SUCCESS" if cleanup_result["deleted"] else "INFO")
         except Exception as e:
             log_print(f"引流清理异常: {e}", "WARNING")
 
@@ -1111,14 +1265,11 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
     _cfg.setdefault("wechat", {})
     if webhook_url:
         _cfg["wechat"]["webhook_url"] = webhook_url
-    # web 转存可关闭飞书群机器人 + 多维表格（保留企业微信通知）
-    if skip_feishu:
-        _cfg.setdefault("feishu", {})["enabled"] = False
     if success_shares or share_results:
         m = send_messages(_cfg, success_shares, kw=kw, failed=not success_shares)
         wechat_result = m["wechat"]
         feishu_bot_result = m["feishu"]
-    if success_shares and not skip_bitable:
+    if success_shares:
         feishu_result = write_feishu_bitable(_cfg, success_shares, platform="quark")
 
     return {
@@ -1138,18 +1289,13 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
 
 
 def run(count=None, kw=None, include=None, exclude=None, preview_only=False, force=False,
-        selected_items=None, platform_cfg=None, check_links=None,
-        folder_fid_override=None, skip_feishu=False, skip_bitable=False,
-        yinliu_files_override=None):
+        selected_items=None, platform_cfg=None, check_links=None):
     """夸克网盘转存分享主流程（统一接口，同步封装）。
 
     Args:
         check_links: 转存前是否用 PanSou 预检链接有效性。
             None=跟随 .env 的 PANSOU_CHECK_ENABLED（默认开启）；
             True=强制开启；False=强制关闭（CLI 的 --no-check-links）。
-        yinliu_files_override: 覆盖引流文件绝对路径列表。
-            None=用 .env 的 QUARK_YINLIU_FILES；传列表则按此上传。
-            web 转存传 "[PDF...]" 可只上传 PDF，跳过约 15s 的视频处理开销。
     """
     config = load_config()
     quark = config["quark"]
@@ -1158,10 +1304,8 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
         count = quark.get("count") or config["count"]
     webhook_url = config.get("wechat", {}).get("webhook_url", "")
     kuake_cli = get_kuake_cli(config)
-    # yinliu_files_override 只影响本次转存的引流文件，不改 .env / CLI 行为
-    pdf_path = (yinliu_files_override if yinliu_files_override is not None
-                else get_yinliu_files(config))
-    folder_fid = folder_fid_override or quark.get("folder_fid", "0") or "0"
+    pdf_path = get_yinliu_files(config)
+    folder_fid = quark.get("folder_fid", "0") or "0"
 
     if not quark_cookie:
         log_print("未配置夸克 Cookie，跳过执行", "WARNING")
@@ -1182,5 +1326,4 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
         selected_items=selected_items, folder_fid=folder_fid,
         force=force, filter_cfg=filter_cfg,
         check_links_arg=check_links,
-        skip_feishu=skip_feishu, skip_bitable=skip_bitable,
     ))

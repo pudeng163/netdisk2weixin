@@ -139,6 +139,9 @@ def main():
                         help="从文件读取文本进行链接替换")
     parser.add_argument("--output", type=str, default=None,
                         help="替换后的文本输出到文件（不指定则打印到控制台）")
+    parser.add_argument("--with-fid", type=str, default=None,
+                        help="附带 fid（可逗号分隔多个）：打包进每个分享链接作为引流/防失联"
+                             "目录；传入后不再单独上传引流文件")
     parser.add_argument("--save-history", action="store_true", default=True,
                         help="文本替换结果也写入推送历史")
     parser.add_argument("--push-wechat", action="store_true", default=True,
@@ -163,7 +166,8 @@ def main():
             log_print("输入文本为空", "ERROR")
             return
         result = asyncio.run(run_from_text(
-            text, save_results=args.save_history, push_wechat=args.push_wechat
+            text, save_results=args.save_history, push_wechat=args.push_wechat,
+            with_fid=args.with_fid
         ))
         log_print(f"替换完成: {result.get('message', '')}")
         if args.output:
