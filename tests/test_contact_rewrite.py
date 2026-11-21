@@ -55,7 +55,7 @@ def test_rewrite_is_idempotent():
 
 def test_rewrite_no_contact_returns_none():
     """文件名里没有联系方式 → 不改。"""
-    for name in ['史记名篇123期', '【完结】邵鑫【红楼梦】', '99999.pdf',
+    for name in ['史记名篇123期', '【完结】邵鑫【红楼梦】', '更多资料＋kds3566.pdf',
                  '邵鑫精讲《孙子兵法》']:
         assert rewrite_contact(name, MY) is None
 
@@ -145,8 +145,11 @@ def test_pure_ad_name_deleted():
 
 
 def test_own_pdf_never_deleted():
-    """自己的引流 PDF 不删。"""
-    is_yl, _ = match_yinliu('99999.pdf', extra_excludes=['99999'])
+    """自己的引流 PDF 不删（文件名含「更多资料」关键词，靠完整 basename 排除）。"""
+    own = '更多资料＋kds3566.pdf'
+    # 不带排除项时会被「更多资料」关键词命中——这正是必须有排除项的原因
+    assert match_yinliu(own)[0] is True
+    is_yl, _ = match_yinliu(own, extra_excludes=[own])
     assert is_yl is False
 
 

@@ -31,7 +31,6 @@ class TestKeywordRules(unittest.TestCase):
     ]
 
     MUST_KEEP = [
-        "99999.pdf",
         "数学1年级上册SJ版.pdf",
         "数学6年级上册SJ版.pdf",
         "2027《王朝霞•培优100分》（1-6年级上）（数学）（苏教版）",
@@ -73,7 +72,7 @@ class TestCleanupIntegration(unittest.TestCase):
         self.assertIn("_resolve_top_fids_to_paths", self.src)
 
     def test_own_pdf_excluded(self):
-        """必须排除自己的引流 PDF，否则 99999.pdf 会被删掉。"""
+        """必须排除自己的引流 PDF，否则 更多资料＋kds3566.pdf 会被删掉。"""
         self.assertIn("cleanup_excludes", self.src)
         # 现在排除项是各引流文件 basename（支持多个 PDF）
         self.assertIn("basename", self.src)

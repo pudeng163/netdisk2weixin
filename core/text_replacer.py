@@ -201,7 +201,7 @@ async def _save_and_share_quark(url, password, folder_fid, kuake_cli, pdf_path="
             top_paths = _resolve_top_fids_to_paths(kuake_cli, folder_fid, file_ids)
             if top_paths:
                 log_print(f"开始清理转存内容中的引流文件（{len(top_paths)} 个顶层条目）...", "INFO")
-                # 排除我们自己的引流文件名，避免刚上传的 99999.pdf 等被误删。
+                # 排除我们自己的引流文件名，避免刚上传的 更多资料＋kds3566.pdf 等被误删。
                 # pdf_path 可能是 str 或 list（多个引流文件），统一取各自 basename。
                 if isinstance(pdf_path, str):
                     pdf_basenames = [os.path.basename(pdf_path)] if pdf_path else []

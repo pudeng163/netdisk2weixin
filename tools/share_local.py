@@ -329,7 +329,7 @@ def main():
     # 引流文件
     yinliu_files = []
     if not args.no_yinliu:
-        for fn in ("99999.pdf", "【2026最新】夸克网盘扩容1T教程.mp4"):
+        for fn in ("更多资料＋kds3566.pdf",):
             p = os.path.join(YINLIU_ASSETS_DIR, fn)
             if os.path.exists(p):
                 yinliu_files.append(p)

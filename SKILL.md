@@ -26,7 +26,7 @@ python main.py quark --count 3 --preview        # 只预览不转存
 
 1. 夸克网盘转存到自己账号
 2. 生成新的分享链接替换原链接
-3. 上传引流文件（`assets/99999.pdf` 及 `.env` 里 `QUARK_YINLIU_FILES` 配置的其它文件，如视频教程）到转存文件夹内
+3. 上传引流文件（`assets/更多资料＋kds3566.pdf`）到转存文件夹内
 4. 推送企业微信通知
 5. 写入飞书多维表格
 

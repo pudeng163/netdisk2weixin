@@ -98,7 +98,7 @@ def load_config():
     quark_count = _get("QUARK_COUNT", None, int)
     quark_kuake_cli = _get("QUARK_KUAKE_CLI", "")
     quark_folder_fid = _get("QUARK_FOLDER_FID", "0") or "0"
-    quark_yinliu_pdf = _get("QUARK_YINLIU_PDF", "assets/99999.pdf")
+    quark_yinliu_pdf = _get("QUARK_YINLIU_PDF", "assets/更多资料＋kds3566.pdf")
     # 引流文件（可多个，逗号分隔）；未配置 QUARK_YINLIU_FILES 时回退到 QUARK_YINLIU_PDF
     quark_yinliu_files = _split_csv(_get("QUARK_YINLIU_FILES", "")) or _split_csv(quark_yinliu_pdf)
     quark_yinliu_prob = _get("QUARK_YINLIU_PROBABILITY", 0.0, float)

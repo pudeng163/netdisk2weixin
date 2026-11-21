@@ -1,6 +1,6 @@
 ---
 name: "push-random"
-description: "从本地资源池（资源池.json）随机任挑 N 个，一键转存→引流清理→上传99999.pdf→永久分享→企业微信+飞书推送。Invoke when user asks to 随机挑/随机推/任挑 N 个/随便挑几个 资源，或说 from the pool pick N randomly."
+description: "从本地资源池（资源池.json）随机任挑 N 个，一键转存→引流清理→上传更多资料＋kds3566.pdf→永久分享→企业微信+飞书推送。Invoke when user asks to 随机挑/随机推/任挑 N 个/随便挑几个 资源，或说 from the pool pick N randomly."
 ---
 
 # Push Random - 从资源池随机任挑 N 个推送
@@ -35,7 +35,7 @@ description: "从本地资源池（资源池.json）随机任挑 N 个，一键�
 python main.py quark --count 6
 ```
 
-就这么简单。程序自动从 `资源池.json` 读全量池 → 去重（已推送的跳过）→ `random.sample` 抽 N 个 → 转存 → 引流清理 → 上传 99999.pdf → 生成新分享链接 → 推企业微信+飞书。
+就这么简单。程序自动从 `资源池.json` 读全量池 → 去重（已推送的跳过）→ `random.sample` 抽 N 个 → 转存 → 引流清理 → 上传 更多资料＋kds3566.pdf → 生成新分享链接 → 推企业微信+飞书。
 
 ### 参数说明
 
@@ -115,7 +115,7 @@ python main.py quark --count 6 --exclude 短剧 --exclude "集）" --exclude "�
 
 - 候选池：本地资源池 X 条（随机抽取，未做类型筛选），已推送 NN 条自动过滤
 - 引流清理：扫描 N 个文件，删除 M 个别人的引流文件
-- 99999.pdf：已上传到 X 个目录
+- 更多资料＋kds3566.pdf：已上传到 X 个目录
 - 企业微信推送：✅ 已发送 / ❌ 失败
 - 飞书表格：X 条追加 / Y 条跳过（重名）
 ```
@@ -128,6 +128,6 @@ python main.py quark --count 6 --exclude 短剧 --exclude "集）" --exclude "�
 - **`--include` 必须留空**：传了就退化成精确锁定，不再是随机
 - **随机 ≠ 高质量**：资源池 80%+ 是短剧/影视，随机结果大概率是这类；要干货请改用 `push-resource`
 - **去重是自动的**：已推送过的资源会按标题指纹过滤，不会重复转存
-- **引流清理在前，上传在后**：先删别人的引流文件，再上传自己的 99999.pdf，确保自己的 PDF 不被误删
+- **引流清理在前，上传在后**：先删别人的引流文件，再上传自己的 更多资料＋kds3566.pdf，确保自己的 PDF 不被误删
 - **资源池需要定期更新**：`python tools/list_resources.py --refresh --json 资源池.json` 重新从 PanSou 拉全量生成新清单；如果 PanSou 不在跑，可以手动更新 JSON 文件
 - **Cookie 有效期**：夸克 Cookie 可能 1~2 周过期，过期后转存/分享报错，提示用户重新抓

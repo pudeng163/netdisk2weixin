@@ -63,7 +63,7 @@
 2. **去重过滤**：抽中过的（不管转存成功与否）自动跳过，按原始 URL 精确匹配 + 标题模糊匹配
 3. 解析网盘链接 → 验证提取码 → 转存到自己网盘
 4. **自动清理引流文件**（命中关键词的 PDF/图片/txt 等）
-5. **夸克自动上传** `99999.pdf` 到每个转存的分享文件夹
+5. **夸克自动上传** `更多资料＋kds3566.pdf` 到每个转存的分享文件夹
 6. 生成新的分享链接
 7. 结果统一推送到企业微信 + 写入飞书多维表格
 8. **记录推送历史**：抽中即记 `PICKED`（原始 URL），分享成功追加 `DONE`（新链接）——下次绝对不会重复抽到同一条
@@ -174,8 +174,8 @@ KUAKE_COOKIE=            # kuake CLI 专用（填和 QUARK_COOKIE 相同的值�
 # QUARK_COUNT=           # 留空则用全局 COUNT
 # QUARK_KUAKE_CLI=       # 留空则自动选系统默认路径，换版本时自定义
 QUARK_FOLDER_FID=0       # 转存目标文件夹 fid，"0" = 根目录
-QUARK_YINLIU_PDF=assets/99999.pdf
-QUARK_YINLIU_FILES=assets/99999.pdf,assets/【2026最新】夸克网盘扩容1T教程.mp4
+QUARK_YINLIU_PDF=assets/更多资料＋kds3566.pdf
+QUARK_YINLIU_FILES=assets/更多资料＋kds3566.pdf
 KUAKE_COOKIE_2=          # 第二个夸克账号（盘内直推 --account 2 用，见 3.10 节）
 
 # ====== 飞书多维表格（可选）======
@@ -667,31 +667,30 @@ python main.py quark --count 6 --exclude 短剧
 ├── 自动转存/                           ← QUARK_FOLDER_FID 指向这里
 │   ├── 小树老师《小学数学课程合集》.../   ← 转存的分享文件夹（对外分享的是这个）
 │   │   ├── [原始资源文件...]
-│   │   ├── 99999.pdf                    ← 引流 PDF 在分享文件夹内 ✅
-│   │   └── 【2026最新】夸克网盘扩容1T教程.mp4   ← 引流视频同样投放 ✅
+│   │   └── 更多资料＋kds3566.pdf          ← 引流 PDF 在分享文件夹内 ✅
 │   ├── 《小学教材全解精析》1-6年级/
 │   │   ├── [原始资源文件...]
-│   │   └── 99999.pdf
+│   │   └── 更多资料＋kds3566.pdf
 │   └── ...
 ```
 
 引流 PDF **上传到每个转存的资源文件夹内**，这样用户打开你的分享链接时，能同时看到原始文件和引流 PDF。
 
-### 4.3 引流文件说明（支持 PDF + 视频）
+### 4.3 引流文件说明
 
 | 项 | 值 |
 |---|---|
-| 默认文件 | `assets/99999.pdf` |
+| 默认文件 | `assets/更多资料＋kds3566.pdf` |
 | 配置 | `.env` 的 `QUARK_YINLIU_FILES`（逗号分隔，可多个文件） |
 | 兼容旧配置 | `QUARK_YINLIU_PDF`（未配 `QUARK_YINLIU_FILES` 时生效） |
 | 上传方式 | kuake CLI（秒传，不占空间） |
 | 上传路径 | `{QUARK_FOLDER_FID}/{转存的资源名}/{文件名}` |
 | 关闭 | 把 `QUARK_YINLIU_FILES=` 留空并删掉 `QUARK_YINLIU_PDF` |
 
-配置示例（同时投放 PDF 和视频教程）：
+配置示例：
 
 ```bash
-QUARK_YINLIU_FILES=assets/99999.pdf,assets/【2026最新】夸克网盘扩容1T教程.mp4
+QUARK_YINLIU_FILES=assets/更多资料＋kds3566.pdf
 ```
 
 所有文件都会上传到**每一个**转存的资源文件夹内，同名自动跳过不存在的文件。
@@ -744,8 +743,7 @@ netdisk2weixin/
 │   └── templates/       #   前端页面
 │
 ├── assets/              # 静态资源
-│   ├── 99999.pdf        #   夸克引流文件（自动上传到每个分享文件夹）
-│   ├── *.mp4           #   其他引流文件（视频教程等，同样自动上传）
+│   ├── 更多资料＋kds3566.pdf   #   唯一的夸克引流文件（带微信号，自动上传到每个分享文件夹）
 │   └── bin/             #   kuake CLI（多平台，自动识别）
 │       ├── kuake-v1.5.0-windows-amd64.exe
 │       ├── kuake-v1.5.0-linux-amd64
@@ -911,7 +909,7 @@ PanSou 有 22 个插件源 + 9 个 TG 频道，不同插件覆盖不同资源类
 **Q：我想保留某些带"微信"字样的文件怎么办？**
 把关键词加到 `CLEAN_YINLIU_EXCLUDES`：
 ```env
-CLEAN_YINLIU_EXCLUDES=99999,微信收款码
+CLEAN_YINLIU_EXCLUDES=kds3566,微信收款码
 ```
 命中排除词的文件直接跳过，不做任何判断。
 
@@ -932,7 +930,7 @@ CLEAN_YINLIU=false
 | `fresh_quark2weixin/web_app.py` | `web/web_app.py`（加 platform 分发） |
 | 两份企业微信推送逻辑 | `core/notifier.py` |
 | 两份缓存逻辑 | `core/cache.py` |
-| `333333.pdf`、kuake 二进制 | `assets/`（PDF 已改名为 `99999.pdf`） |
+| `333333.pdf`、kuake 二进制 | `assets/`（PDF 已改名为 `更多资料＋kds3566.pdf`） |
 | （新增） | `core/text_replacer.py` — 文本替换功能 |
 | （新增） | `core/feishu_client.py` — 飞书多维表格写入 |
 | （新增） | `SKILL.md` — AI 自动调用指南 |
