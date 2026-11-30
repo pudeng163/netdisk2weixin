@@ -671,8 +671,10 @@ $('#shareModal').addEventListener('click',e=>{if(e.target===$('#shareModal'))clo
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeShareModal();});
 
 /* ---------- batch share mode ---------- */
-const BATCH_PASSWORD = 'xzp123';
-const SEARCH_SITE = '43.226.44.22:5003/search';
+// 批量模式密码只存服务端 .env，由 /api/batch/unlock 校验，不下发到页面；
+// batch_enabled 仅表示是否在 .env 配置了密码（未配置则隐藏批量入口）。
+const BATCH_ENABLED = {{ batch_enabled|tojson }};
+const SEARCH_SITE = window.location.origin + '/search';
 let batchMode = sessionStorage.getItem('aliso-batch') === '1';
 let batchBusy = false;
 const selected = new Set();
@@ -690,6 +692,7 @@ function syncChecks(){
   updateSelCount();
 }
 function setBatchMode(on){
+  if(on && !BATCH_ENABLED) return;   // 未配置密码时不允许开启批量模式
   batchMode = on;
   if(on) sessionStorage.setItem('aliso-batch','1');
   else sessionStorage.removeItem('aliso-batch');
@@ -705,13 +708,21 @@ function openPwdModal(){
   $('#pwdInput').focus();
 }
 function closePwdModal(){ $('#pwdModal').style.display = 'none'; }
-function confirmPwd(){
-  if($('#pwdInput').value === BATCH_PASSWORD){
-    closePwdModal();
-    setBatchMode(true);
-  }else{
-    $('#pwdErr').textContent = '密码错误，请重试';
-    $('#pwdInput').select();
+async function confirmPwd(){
+  try{
+    const r = await fetch('/api/batch/unlock', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({password: $('#pwdInput').value})});
+    const j = await r.json();
+    if(j.success){
+      closePwdModal();
+      setBatchMode(true);
+    }else{
+      $('#pwdErr').textContent = j.message || '密码错误，请重试';
+      $('#pwdInput').select();
+    }
+  }catch(e){
+    $('#pwdErr').textContent = '校验失败，请稍后重试';
   }
 }
 
@@ -830,7 +841,12 @@ async function batchShare(){
   showBatchResult(shares, fails);
 }
 $('#batchShareBtn').onclick = batchShare;
-if(batchMode) setBatchMode(true);
+if(!BATCH_ENABLED){
+  // 未配置密码：彻底关掉批量模式，清掉可能残留的 sessionStorage 状态
+  batchMode = false;
+  sessionStorage.removeItem('aliso-batch');
+  $('#batchToggle').style.display = 'none';
+}else if(batchMode) setBatchMode(true);
 
 /* ---------- bind events ---------- */
 $('#prevPage').onclick = ()=>{ if(curPage>1){ curPage--; renderPage(); window.scrollTo({top:0,behavior:'smooth'}); } };

@@ -27,7 +27,7 @@ TASK_LOCK = threading.Lock()
 from adapters import ADAPTERS
 from core.config import (get_pansou_api_url, get_pansou_health_url,
                          get_web_folder_fid, get_web_share_with_fid,
-                         get_yinliu_files,
+                         get_web_batch_password, get_yinliu_files,
                          load_config as load_full_config)
 from core import pansou_launcher, pansou_check
 
@@ -300,7 +300,20 @@ def get_logs():
 @app.route("/search")
 def search_page():
     """aliso.vip 风格的网盘搜索页。"""
-    return render_template("search.html")
+    return render_template("search.html",
+                           batch_enabled=bool(get_web_batch_password()))
+
+
+@app.route("/api/batch/unlock", methods=["POST"])
+def api_batch_unlock():
+    """校验批量模式密码：密码只存在服务端 .env，不下发到前端页面。"""
+    expected = get_web_batch_password()
+    if not expected:
+        return jsonify({"success": False, "message": "批量模式未启用"}), 403
+    data = request.get_json(silent=True) or {}
+    if (data.get("password") or "") != expected:
+        return jsonify({"success": False, "message": "密码错误，请重试"}), 401
+    return jsonify({"success": True})
 
 
 def _ensure_pansou():

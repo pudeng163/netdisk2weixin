@@ -240,6 +240,15 @@ def get_web_share_with_fid() -> str:
     return _get("WEB_SHARE_WITH_FID", "") or ""
 
 
+def get_web_batch_password() -> str:
+    """Web 搜索页「批量分享模式」的密码；空字符串表示禁用批量模式。
+
+    不再把密码硬编码在前端模板里，改由 .env 的 WEB_BATCH_PASSWORD 配置。
+    """
+    _load_env()
+    return _get("WEB_BATCH_PASSWORD", "") or ""
+
+
 def get_pansou_api_url() -> str:
     """搜索接口完整 URL。PANSOU_API_URL 显式设置时优先。"""
     _load_env()
