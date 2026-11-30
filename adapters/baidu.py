@@ -4,6 +4,7 @@
 纯 requests 实现，无浏览器依赖。
 """
 import re
+import json
 import time
 import random
 import string
@@ -13,6 +14,7 @@ import requests
 from core import cache
 from core.config import load_config, resolve_path
 from core.logger import log_print
+from core.post_share import send_messages, write_feishu_bitable
 
 BASE_URL = "https://pan.baidu.com"
 HEADERS = {
@@ -128,6 +130,40 @@ class Network:
         r = self.s.get(url=url, headers=self.headers, timeout=15, verify=False)
         return r.content.decode("utf-8")
 
+    def list_share_dir(self, shareid, uk, dir_path):
+        """分页列出分享目录内的条目（借鉴 baidupan-transfer：/share/list 每页上限 100）。
+
+        返回 (errno, items)；items 里的 fs_id / server_filename / isdir / path
+        可用于递归统计与分批转存。目录不存在时 errno 非 0。
+        """
+        url = f"{BASE_URL}/share/list"
+        items = []
+        page = 1
+        while page <= 100:
+            params = {
+                "shareid": shareid, "uk": uk, "dir": dir_path,
+                "page": page, "num": 100, "order": "name", "desc": "0",
+                "showempty": "0", "web": "1", "app_id": "250528",
+                "channel": "chunlei", "clienttype": "0",
+                "bdstoken": self.bdstoken,
+                "t": str(int(round(time.time() * 1000))),
+            }
+            try:
+                r = self.s.get(url=url, params=params, headers=self.headers,
+                               timeout=20, allow_redirects=False, verify=False)
+                j = r.json()
+            except Exception as e:
+                return -1, items
+            errno = j.get("errno", -1)
+            if errno != 0:
+                return errno, items
+            arr = j.get("list") or []
+            items.extend(arr)
+            if len(arr) < 100:
+                break
+            page += 1
+        return 0, items
+
     def transfer_file(self, params_list, folder_name):
         url = f"{BASE_URL}/share/transfer"
         params = {
@@ -170,6 +206,9 @@ def parse_url_and_code(url_code):
     parts = url_code.strip().split(" ")
     url = parts[0]
     code = parts[1] if len(parts) > 1 else ""
+    # 搜索结果里的百度链接常是 "?pwd=6666&"，归一化后末尾残留 "&"，
+    # 直接取后 4 位会得到 "666&"。提取码固定为 4 位字母数字，先剔掉杂字符。
+    code = re.sub(r"[^A-Za-z0-9]", "", code) if code else ""
     return url[:47], code[-4:] if code else ""
 
 
@@ -195,6 +234,189 @@ def update_cookie(bdclnd, cookie):
 def generate_code():
     return "".join(random.choice(string.ascii_letters + string.digits)
                    for _ in range(4))
+
+
+def parse_file_items(response):
+    """从分享页 HTML 提取顶层条目（含 path），供递归统计 / 分批转存使用。
+
+    返回 [{fs_id, name, isdir, path}, ...]。解析失败返回空列表，调用方
+    回退到 parse_response 的正则结果（此时没有 path，无法下钻子目录）。
+    """
+    items = []
+    idx = response.find('"file_list":')
+    if idx < 0:
+        return items
+    start = response.find('[', idx)
+    if start < 0:
+        return items
+    depth = 0
+    end = -1
+    in_str = False
+    esc = False
+    for i in range(start, len(response)):
+        ch = response[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == '[':
+            depth += 1
+        elif ch == ']':
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if end <= start:
+        return items
+    try:
+        arr = json.loads(response[start:end])
+    except Exception:
+        return items
+    for it in arr:
+        fs_id = str(it.get("fs_id", ""))
+        if not fs_id:
+            continue
+        items.append({
+            "fs_id": fs_id,
+            "name": it.get("server_filename", ""),
+            "isdir": int(it.get("isdir", 0)),
+            "path": it.get("path", ""),
+        })
+    return items
+
+
+def count_share_files(network, shareid, uk, root_path, log_fn=None):
+    """递归统计分享目录的真实文件数（页面显示的条目数不可信）。
+
+    借鉴 baidupan-transfer：必须分页 + 递归，判断都基于真实文件数。
+    返回 (files, dirs)。
+    """
+    log = log_fn or (lambda *a, **k: None)
+    files = 0
+    dirs = 0
+    try:
+        errno, children = network.list_share_dir(shareid, uk, root_path)
+        if errno != 0:
+            log(f"列目录失败 errno={errno}：{root_path}", "WARNING")
+            return 0, 0
+        for it in children:
+            if int(it.get("isdir", 0)) == 1:
+                dirs += 1
+                sub_path = it.get("path") or (root_path + "/" + it["server_filename"])
+                f, d = count_share_files(network, shareid, uk, sub_path, log)
+                files += f
+                dirs += d
+            else:
+                files += 1
+    except Exception as e:
+        log(f"递归统计异常：{e}", "ERROR")
+    return files, dirs
+
+
+def _merge_tx(*results):
+    return {
+        "ok": all(r["ok"] for r in results),
+        "errno": next((r["errno"] for r in results if not r["ok"]), 0),
+        "reused": any(r.get("reused") for r in results),
+        "saved": sum(r.get("saved", 0) for r in results),
+        "dirs": sum(r.get("dirs", 0) for r in results),
+        "msg": "; ".join(r["msg"] for r in results if r.get("msg")),
+    }
+
+
+def transfer_items_recursive(network, shareid, uk, items, target_folder,
+                             log_fn=None, batch_limit=400, _depth=0):
+    """借鉴 baidupan-transfer 的二分思路分批转存分享条目。
+
+    流程：
+      1. 条目数超过 batch_limit（账号上限的 80%，规避服务器计数偏高）先对半拆分；
+      2. 整批调用 /share/transfer；errno 0 成功，-8/4 同名复用；
+      3. errno 12（数量超限）时对半二分后递归；
+      4. 单个目录独享一批仍超限 -> 在网盘建同名目录，下钻其子项继续二分；
+      5. 单个文件仍 errno 12 -> 多为容量不足，停止并返回失败。
+
+    返回 dict: {ok, errno, reused, saved, dirs, msg}。
+    """
+    log = log_fn or (lambda *a, **k: None)
+    if not items:
+        return {"ok": True, "errno": 0, "reused": False, "saved": 0,
+                "dirs": 0, "msg": ""}
+
+    # 超过安全批次上限先对半拆（批量转存上限按 80% 留余量）
+    if len(items) > batch_limit:
+        mid = len(items) // 2
+        log(f"条目数 {len(items)} > 上限 {batch_limit}，先对半拆分", "INFO")
+        return _merge_tx(
+            transfer_items_recursive(network, shareid, uk, items[:mid],
+                                     target_folder, log, batch_limit, _depth),
+            transfer_items_recursive(network, shareid, uk, items[mid:],
+                                     target_folder, log, batch_limit, _depth),
+        )
+
+    fsids = [it["fs_id"] for it in items if it.get("fs_id")]
+    if not fsids:
+        return {"ok": False, "errno": -1, "reused": False, "saved": 0,
+                "dirs": 0, "msg": "无有效 fs_id"}
+
+    errno = network.transfer_file([shareid, uk, fsids], target_folder)
+    if errno == 0:
+        log(f"转存成功 {len(fsids)} 项 -> /{target_folder}", "INFO")
+        return {"ok": True, "errno": 0, "reused": False, "saved": len(fsids),
+                "dirs": sum(1 for it in items if it.get("isdir")), "msg": ""}
+    if errno in (-8, 4):
+        log(f"同名已存在，复用 {len(fsids)} 项 -> /{target_folder}", "INFO")
+        return {"ok": True, "errno": errno, "reused": True, "saved": 0,
+                "dirs": 0, "msg": "同名复用"}
+
+    if errno == 12:
+        if len(items) >= 2:
+            mid = len(items) // 2
+            log(f"errno 12 数量超限：{len(items)} 项对半拆分 -> {mid}+{len(items)-mid}",
+                "WARNING")
+            return _merge_tx(
+                transfer_items_recursive(network, shareid, uk, items[:mid],
+                                         target_folder, log, batch_limit, _depth),
+                transfer_items_recursive(network, shareid, uk, items[mid:],
+                                         target_folder, log, batch_limit, _depth),
+            )
+        only = items[0]
+        if only.get("isdir"):
+            child_name = only.get("name") or "未命名目录"
+            child_target = target_folder.rstrip("/") + "/" + child_name
+            c = network.create_dir(child_target)
+            if c not in (0, -8, 4):
+                return {"ok": False, "errno": c, "reused": False, "saved": 0,
+                        "dirs": 0, "msg": f"建目录失败 errno={c}: {child_target}"}
+            child_errno, children = network.list_share_dir(
+                shareid, uk, only.get("path") or "")
+            if child_errno != 0:
+                return {"ok": False, "errno": child_errno, "reused": False,
+                        "saved": 0, "dirs": 0,
+                        "msg": f"列子目录失败 errno={child_errno}: {child_name}"}
+            child_items = [{
+                "fs_id": str(it.get("fs_id", "")),
+                "name": it.get("server_filename", ""),
+                "isdir": int(it.get("isdir", 0)),
+                "path": it.get("path", ""),
+            } for it in children if it.get("fs_id")]
+            log(f"目录「{child_name}」超限，下钻 {len(child_items)} 个子项 -> /{child_target}",
+                "WARNING")
+            sub = transfer_items_recursive(network, shareid, uk, child_items,
+                                           child_target, log, batch_limit, _depth + 1)
+            sub["dirs"] += 1
+            return sub
+        return {"ok": False, "errno": errno, "reused": False, "saved": 0,
+                "dirs": 0,
+                "msg": f"单文件「{only.get('name')}」转存失败 errno=12（多为容量不足）"}
+
+    return {"ok": False, "errno": errno, "reused": False, "saved": 0,
+            "dirs": 0, "msg": f"转存失败 errno={errno}: {ERROR_CODES.get(errno, errno)}"}
 
 
 def run(count=None, kw=None, include=None, exclude=None, preview_only=False, force=False,
@@ -288,16 +510,39 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
                 log_print(f"解析链接失败：{ERROR_CODES.get(parsed, parsed)}", "WARNING")
                 continue
 
-            transfer_result = network.transfer_file(parsed, target_folder)
+            shareid, uk = parsed[0], parsed[1]
+            # 优先用分享页 file_list 里的完整条目（带 path，可下钻子目录）；
+            # 解析失败则回退到正则结果（无 path，只能整批二分，不能下钻）。
+            top_items = parse_file_items(response)
+            if not top_items:
+                top_items = [{
+                    "fs_id": str(fsid),
+                    "name": name,
+                    "isdir": int(isdir),
+                    "path": "",
+                } for fsid, name, isdir in zip(parsed[2], parsed[3], parsed[4])]
+
+            # 递归统计真实文件数（借鉴 baidupan-transfer：页面条目数不可信）
+            total_files = 0
+            if top_items and top_items[0].get("path"):
+                tf, _ = count_share_files(network, shareid, uk,
+                                          top_items[0]["path"])
+                total_files = tf
+                log_print(f"资源「{note}」递归真实文件数：{total_files}", "INFO")
+
+            # 二分分批转存：errno 12 对半拆 / 单目录超限建同名目录下钻
+            tx = transfer_items_recursive(network, shareid, uk, top_items,
+                                          target_folder, log_fn=log_print)
+            transfer_result = 0 if tx["ok"] else tx["errno"]
             # 同名冲突有两个错误码：-8 和 4（见 ERROR_CODES）。
             # 处理方式：不再折腾新目录，直接拿网盘里已有的同名条目去创建分享。
             # 理由：同名说明这个资源之前已经转存过，内容就在自己网盘里，
             # 重新转存既占空间又可能被风控，直接分享已有的最稳。
-            reused_existing = False
-            if transfer_result in (-8, 4):
+            reused_existing = tx.get("reused", False)
+            if reused_existing:
                 log_print(f"目录中已有同名文件，直接分享已有条目：{note}", "INFO")
-                reused_existing = True
-                transfer_result = 0
+            if tx.get("msg"):
+                log_print(f"转存明细：{tx['msg']}", "WARNING")
 
             if transfer_result != 0:
                 log_print(f"转存失败：{ERROR_CODES.get(transfer_result, transfer_result)}", "WARNING")

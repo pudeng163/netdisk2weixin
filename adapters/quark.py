@@ -477,29 +477,35 @@ class QuarkPanFileManager:
                 share_url += f"?pwd={j['data']['passcode']}"
             return share_url, title, size
 
-    async def fid_exists(self, fid):
+    async def fid_exists(self, fid, retries=2):
         """校验某个 fid 是否存在于当前账号网盘（用于附带 fid 合法性检查）。
 
         命中 file/info 接口：存在返回 status=200 且 data 非空；不存在/
-        不可访问返回 status=400（code=14001 fid is invalid）。网络异常时
-        保守返回 False，交由上层回退到上传引流文件。
+        不可访问返回 status=400（code=14001 fid is invalid）。网络抖动时
+        重试，全部失败才保守返回 False，交由上层回退到上传引流文件。
         """
         if not fid:
             return False
         fid = str(fid).strip()
         params = {"pr": "ucpro", "fr": "pc", "uc_param_str": "",
                   "fid": fid, "pdir_fid": "0"}
-        try:
-            async with httpx.AsyncClient() as client:
-                timeout = httpx.Timeout(30.0, connect=30.0)
-                resp = await client.get(
-                    "https://drive-pc.quark.cn/1/clouddrive/file/info",
-                    params=params, headers=self.headers, timeout=timeout)
-                j = resp.json()
-        except Exception as e:
-            log_print(f"校验 fid 存在性异常: {fid} - {e}", "WARNING")
-            return False
-        return bool(j.get("status") == 200 and j.get("data"))
+        last_err = None
+        for attempt in range(retries + 1):
+            try:
+                async with httpx.AsyncClient() as client:
+                    timeout = httpx.Timeout(30.0, connect=30.0)
+                    resp = await client.get(
+                        "https://drive-pc.quark.cn/1/clouddrive/file/info",
+                        params=params, headers=self.headers, timeout=timeout)
+                    j = resp.json()
+                return bool(j.get("status") == 200 and j.get("data"))
+            except Exception as e:
+                last_err = e
+                if attempt < retries:
+                    await asyncio.sleep(1)
+        log_print(f"校验 fid 存在性异常(已重试 {retries} 次): {fid} - {last_err}",
+                  "WARNING")
+        return False
 
     async def share_run(self, share_fid, folder_id=None, url_type=1,
                         expired_type=1, password="", traverse_depth=2):
@@ -1025,10 +1031,29 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
                                 include=None, exclude=None, preview_only=False,
                                 selected_items=None, folder_fid="0",
                                 force=False, filter_cfg=None,
-                                check_links_arg=None):
+                                check_links_arg=None, extra_fid=""):
     # 引流文件列表：pdf_path 传 str（兼容旧调用）或 list
     yinliu_files = [pdf_path] if isinstance(pdf_path, str) else list(pdf_path or [])
     manager = QuarkPanFileManager(cookie=quark_cookie)
+
+    # ── 附带 fid：校验后一起打包进每条分享链接（如网盘里已有的引流 PDF）──
+    # 与 core/text_replacer.py 的 extra_fid 行为一致：逐个校验存在性，
+    # 无效的忽略。注意：打包 fid 与上传本地引流文件是两件事，都执行——
+    # 前者让分享链接带引流 PDF，后者让转存文件夹里也有一份。
+    extra_valid_fids = []
+    if extra_fid:
+        for fid in [x.strip() for x in str(extra_fid).split(",") if x.strip()]:
+            try:
+                ok = await manager.fid_exists(fid)
+            except Exception:
+                ok = False
+            if ok:
+                extra_valid_fids.append(fid)
+            else:
+                log_print(f"附带 fid 不存在或不可访问，已忽略: {fid}", "WARNING")
+        if extra_valid_fids:
+            log_print(f"附带 fid 已加入分享（共 {len(extra_valid_fids)} 个，已校验存在）",
+                      "INFO")
 
     folder_path = _resolve_fid_to_path(kuake_cli, folder_fid)
 
@@ -1220,9 +1245,11 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
             continue
         try:
             file_id = save_result["result"]["data"]["save_as"]["save_as_top_fids"]
+            # 转存的条目 + 附带 fid 一起打包进同一条分享链接
+            share_fids = list(file_id) + extra_valid_fids
             delay = random.random() * 4
             time.sleep(delay)
-            result = await manager.share_run(file_id, folder_id=folder_fid,
+            result = await manager.share_run(share_fids, folder_id=folder_fid,
                                              url_type=1, expired_type=1,
                                              password="", traverse_depth=0)
             if isinstance(result, dict):
@@ -1237,8 +1264,10 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
             log_print(f"分享成功 [{save_result['index']}]: {title} - {share_url}",
                       "SUCCESS")
 
-            # 上传引流文件（PDF / 视频等）
-            _upload_yinliu_files(kuake_cli, yinliu_files, title, folder_path)
+            # 附带 fid 打包进分享链接的同时，也在转存文件夹内上传引流文件。
+            # 两者都要：fid 让分享链接带引流 PDF，文件夹上传让网盘目录里也有。
+            if yinliu_files:
+                _upload_yinliu_files(kuake_cli, yinliu_files, title, folder_path)
 
             with open(SHARE_TOTAL_FILE, "a", encoding="utf-8") as f:
                 f.write(f"{title}  |  {share_url}  |  DONE\n")
@@ -1289,7 +1318,7 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
 
 
 def run(count=None, kw=None, include=None, exclude=None, preview_only=False, force=False,
-        selected_items=None, platform_cfg=None, check_links=None):
+        selected_items=None, platform_cfg=None, check_links=None, extra_fid=None):
     """夸克网盘转存分享主流程（统一接口，同步封装）。
 
     Args:
@@ -1325,5 +1354,5 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
         kw=kw, include=include, exclude=exclude, preview_only=preview_only,
         selected_items=selected_items, folder_fid=folder_fid,
         force=force, filter_cfg=filter_cfg,
-        check_links_arg=check_links,
+        check_links_arg=check_links, extra_fid=extra_fid,
     ))

@@ -205,6 +205,53 @@
        background:rgba(255,59,48,.09);border:1px solid rgba(255,59,48,.28);
        color:var(--err);font-size:14px;word-break:break-all}
 
+  /* ---------- batch share mode ---------- */
+  .batch-toggle{border:1px solid var(--line);background:var(--surface);color:var(--primary);
+       border-radius:10px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;transition:.2s}
+  .batch-toggle:hover{border-color:var(--primary);background:rgba(0,113,227,.08)}
+  body.batch-mode .batch-toggle{background:var(--primary);border-color:var(--primary);color:#fff}
+  .item-check{display:none;align-items:center;justify-content:center;width:24px;height:24px;cursor:pointer}
+  .item-check input{width:18px;height:18px;accent-color:var(--primary);cursor:pointer;margin:0}
+  body.batch-mode .item{grid-template-columns:24px 44px 1fr auto}
+  body.batch-mode .item-check{display:flex}
+  body.batch-mode .get-btn{display:none}
+  .batch-bar{position:fixed;left:50%;bottom:22px;z-index:200;transform:translateX(-50%) translateY(140px);
+       display:flex;align-items:center;gap:14px;padding:12px 16px;border-radius:16px;
+       background:var(--surface-solid);border:1px solid var(--line);box-shadow:var(--shadow);
+       opacity:0;transition:transform .25s,opacity .25s;pointer-events:none;white-space:nowrap}
+  body.batch-mode .batch-bar{transform:translateX(-50%);opacity:1;pointer-events:auto}
+  .batch-bar label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);cursor:pointer}
+  .batch-bar input{accent-color:var(--primary);cursor:pointer}
+  .batch-bar .sel-count{font-size:13px;color:var(--text);font-weight:600}
+  .batch-bar button{border:1px solid var(--line);background:var(--surface);color:var(--text);
+       border-radius:9px;padding:8px 14px;font-size:13px;cursor:pointer;transition:.2s}
+  .batch-bar button:hover{border-color:var(--primary);color:var(--primary)}
+  .batch-bar .do-batch{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+  .batch-bar .do-batch:hover{background:var(--primary-d);color:#fff}
+  .pwd-modal{width:400px}
+  .pwd-modal .modal-head h3{font-size:18px}
+  .pwd-modal p{color:var(--sub);font-size:13px;margin:14px 0}
+  .pwd-modal input[type=password]{width:100%;padding:12px 14px;border-radius:10px;
+       border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:15px;outline:0}
+  .pwd-modal input[type=password]:focus{border-color:var(--primary)}
+  .pwd-err{color:var(--err);font-size:13px;min-height:20px;margin-top:8px}
+  .modal-foot .btn-ghost{background:var(--surface);color:var(--sub);border:1px solid var(--line);margin-right:8px}
+  .batch-result-text{width:100%;min-height:210px;resize:vertical;padding:12px 14px;border-radius:10px;
+       border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;
+       line-height:1.7;outline:0;font-family:inherit}
+  .batch-fail{color:var(--warn);font-size:12px;margin-top:10px;line-height:1.6}
+  /* 批量模式下显示搜索到的原始资源链接 */
+  .item-origin{display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);
+       align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--sub)}
+  .item-origin .olabel{flex:0 0 auto}
+  .item-origin a{color:var(--primary);word-break:break-all;flex:1;min-width:0;text-decoration:none}
+  .item-origin a:hover{text-decoration:underline}
+  body.batch-mode .item-origin{display:flex}
+  @media(max-width:600px){
+    body.batch-mode .item{grid-template-columns:24px 38px 1fr}
+    .batch-bar{width:calc(100% - 24px);justify-content:center;flex-wrap:wrap;gap:10px}
+  }
+
   /* ---------- footer ---------- */
   footer{text-align:center;color:var(--sub);font-size:12px;padding:44px 20px 30px}
   footer .love{color:var(--err)}
@@ -228,7 +275,7 @@
       <span class="slogan">好资源，一网打尽</span>
     </div>
     <div class="hd-actions">
-      <a class="hd-link" href="/">管理后台</a>
+      <button class="batch-toggle" id="batchToggle">开启批量分享模式</button>
       <button class="icon-btn" id="themeBtn" title="切换主题" aria-label="切换主题">🌙</button>
     </div>
   </div>
@@ -250,10 +297,10 @@
   </section>
 
   <div class="filter-bar" id="filterBar">
-    <button class="filter-btn active" data-cloud="quark">夸克</button>
+    <button class="filter-btn" data-cloud="quark">夸克</button>
+    <button class="filter-btn active" data-cloud="baidu">百度</button>
     <!-- 后续按需放出：
     <button class="filter-btn" data-cloud="all">全部</button>
-    <button class="filter-btn" data-cloud="baidu">百度</button>
     <button class="filter-btn" data-cloud="xunlei">迅雷</button>
     <button class="filter-btn" data-cloud="aliyun">阿里</button>
     <button class="filter-btn" data-cloud="uc">UC</button>
@@ -279,6 +326,13 @@
   </div>
 </main>
 
+<div class="batch-bar" id="batchBar">
+  <label><input type="checkbox" id="selectAll"> 全选全部</label>
+  <span class="sel-count" id="selCount">已选 0 项</span>
+  <button class="do-batch" id="batchShareBtn">📤 批量分享</button>
+  <button id="batchExitBtn">退出批量</button>
+</div>
+
 <div class="modal-overlay" id="shareModal">
   <div class="modal" role="dialog" aria-modal="true">
     <div class="modal-head">
@@ -293,11 +347,43 @@
   </div>
 </div>
 
+<!-- 批量模式密码弹窗 -->
+<div class="modal-overlay" id="pwdModal">
+  <div class="modal pwd-modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div><h3>🔒 开启批量分享模式</h3></div>
+      <button class="modal-close" id="pwdCancelX" aria-label="关闭">×</button>
+    </div>
+    <p>请输入密码以开启批量分享模式</p>
+    <input type="password" id="pwdInput" placeholder="请输入密码" autocomplete="off">
+    <div class="pwd-err" id="pwdErr"></div>
+    <div class="modal-foot">
+      <button class="btn-ghost" id="pwdCancel">取消</button>
+      <button id="pwdConfirm">确认开启</button>
+    </div>
+  </div>
+</div>
+
+<!-- 批量分享弹窗 -->
+<div class="modal-overlay" id="batchModal">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div>
+        <h3 id="batchModalTitle">📤 批量分享</h3>
+        <div class="sub" id="batchModalSub"></div>
+      </div>
+      <button class="modal-close" id="batchModalClose" aria-label="关闭">×</button>
+    </div>
+    <div id="batchModalBody"></div>
+    <div class="modal-foot"><button id="batchModalOk">关闭</button></div>
+  </div>
+</div>
+
 <footer>© <span id="year"></span> 阿醒盘搜 · 网盘资源搜索引擎 · Made with <span class="love">♥</span></footer>
 
 <script>
 const $ = s => document.querySelector(s);
-let curKw = '', curCloud = 'quark';
+let curKw = '', curCloud = 'baidu';
 const PAGE_SIZE = 10;
 let allResults = [], curPage = 1;
 $('#year').textContent = new Date().getFullYear();
@@ -335,6 +421,7 @@ async function doSearch(kw){
   kw = (kw||'').trim();
   if(!kw){ $('#kw').focus(); return; }
   curKw = kw;
+  selected.clear();
   $('#kw').value = kw;
   $('#status').innerHTML = '<div class="loading"><span class="spin"></span>正在全网搜索「'+esc(kw)+'」，首次启动约需几秒…</div>';
   $('#list').innerHTML = '';
@@ -366,6 +453,7 @@ function renderPage(){
     const idx = start + i;  // 在 allResults 中的全局索引
     return `
     <div class="item" id="item-${idx}">
+      <label class="item-check" title="选择此项"><input type="checkbox" class="chk-box" data-idx="${idx}" ${selected.has(idx)?'checked':''}></label>
       ${diskIcon(it.cloud)}
       <div class="item-body">
         <div class="item-title">${esc(it.note)}</div>
@@ -374,6 +462,10 @@ function renderPage(){
           <span class="dot"></span>
           <span class="chk chk-pending" id="chk-${idx}" title="正在检测链接有效性">🔄 检测中</span>
           ${it.date?`<span class="dot"></span><span>${esc(it.date)}</span>`:''}
+        </div>
+        <div class="item-origin" title="搜索到的原始资源链接">
+          <span class="olabel">🔗 原链接：</span>
+          <a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a>
         </div>
       </div>
       <button class="get-btn" id="btn-${idx}" onclick="getResource(${idx})">⚡ 获取资源</button>
@@ -577,6 +669,168 @@ $('#shareModalClose').onclick = closeShareModal;
 $('#shareModalOk').onclick = closeShareModal;
 $('#shareModal').addEventListener('click',e=>{if(e.target===$('#shareModal'))closeShareModal();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeShareModal();});
+
+/* ---------- batch share mode ---------- */
+const BATCH_PASSWORD = 'xzp123';
+const SEARCH_SITE = '43.226.44.22:5003/search';
+let batchMode = sessionStorage.getItem('aliso-batch') === '1';
+let batchBusy = false;
+const selected = new Set();
+
+function updateSelCount(){
+  const el = $('#selCount');
+  if(el) el.textContent = '已选 ' + selected.size + ' 项';
+  const all = $('#selectAll');
+  if(all) all.checked = allResults.length > 0 && selected.size === allResults.length;
+}
+function syncChecks(){
+  document.querySelectorAll('.chk-box').forEach(c=>{
+    c.checked = selected.has(Number(c.dataset.idx));
+  });
+  updateSelCount();
+}
+function setBatchMode(on){
+  batchMode = on;
+  if(on) sessionStorage.setItem('aliso-batch','1');
+  else sessionStorage.removeItem('aliso-batch');
+  document.body.classList.toggle('batch-mode', on);
+  $('#batchToggle').textContent = on ? '✓ 批量模式已开启' : '开启批量分享模式';
+  if(!on) selected.clear();
+  syncChecks();
+}
+function openPwdModal(){
+  $('#pwdInput').value = '';
+  $('#pwdErr').textContent = '';
+  $('#pwdModal').style.display = 'flex';
+  $('#pwdInput').focus();
+}
+function closePwdModal(){ $('#pwdModal').style.display = 'none'; }
+function confirmPwd(){
+  if($('#pwdInput').value === BATCH_PASSWORD){
+    closePwdModal();
+    setBatchMode(true);
+  }else{
+    $('#pwdErr').textContent = '密码错误，请重试';
+    $('#pwdInput').select();
+  }
+}
+
+$('#batchToggle').onclick = ()=>{
+  if(batchMode){ setBatchMode(false); return; }
+  openPwdModal();
+};
+$('#pwdCancel').onclick = closePwdModal;
+$('#pwdCancelX').onclick = closePwdModal;
+$('#pwdConfirm').onclick = confirmPwd;
+$('#pwdInput').addEventListener('keydown', e=>{ if(e.key==='Enter') confirmPwd(); });
+$('#pwdModal').addEventListener('click', e=>{ if(e.target===$('#pwdModal')) closePwdModal(); });
+
+$('#selectAll').onchange = e=>{
+  if(e.target.checked) allResults.forEach((_, i)=>selected.add(i));
+  else selected.clear();
+  syncChecks();
+};
+$('#batchExitBtn').onclick = ()=> setBatchMode(false);
+
+// 勾选框变化（事件委托）
+document.addEventListener('change', e=>{
+  if(e.target.classList && e.target.classList.contains('chk-box')){
+    const i = Number(e.target.dataset.idx);
+    if(e.target.checked) selected.add(i); else selected.delete(i);
+    updateSelCount();
+  }
+});
+// 批量模式下点击标题区域也能勾选
+document.addEventListener('click', e=>{
+  if(!batchMode) return;
+  const bodyEl = e.target.closest ? e.target.closest('.item-body') : null;
+  if(!bodyEl) return;
+  const item = bodyEl.closest('.item');
+  if(!item) return;
+  const box = item.querySelector('.chk-box');
+  if(!box) return;
+  box.checked = !box.checked;
+  const i = Number(box.dataset.idx);
+  if(box.checked) selected.add(i); else selected.delete(i);
+  updateSelCount();
+});
+
+function showBatchProgress(n){
+  $('#batchModalTitle').textContent = '📤 批量分享中';
+  $('#batchModalSub').textContent = '共 ' + n + ' 个资源，逐个转存中…';
+  $('#batchModalBody').innerHTML =
+    '<div class="progress-wrap">' +
+      '<div class="progress-track"><div class="progress-bar" id="batchBarFill"></div></div>' +
+      '<div class="progress-label" id="batchProgressLabel">准备中…</div>' +
+    '</div>';
+  $('#batchModalOk').style.display = 'none';
+  $('#batchModal').style.display = 'flex';
+}
+function setBatchProgress(done, total, label){
+  const bar = $('#batchBarFill');
+  if(bar) bar.style.width = Math.round(done / total * 100) + '%';
+  const el = $('#batchProgressLabel');
+  if(el) el.textContent = '正在处理第 ' + done + '/' + total + ' 个：' + (label || '').slice(0, 30);
+}
+function showBatchResult(shares, fails){
+  const text = shares.map(s => s.title + '\n' + s.share_url).join('\n\n') +
+    '\n\n搜索网站：' + SEARCH_SITE;
+  let html = '';
+  if(shares.length){
+    html += '<div class="s-title" style="font-weight:600;margin-bottom:10px">✅ 成功 ' + shares.length +
+      ' 个，分享文案已生成：</div>' +
+      '<textarea class="batch-result-text" id="batchText" readonly>' + esc(text) + '</textarea>' +
+      '<div class="copy-actions"><button class="copy-btn primary-copy" id="copyBatchText">📋 复制全部文案</button></div>';
+  }
+  if(fails.length){
+    html += '<div class="batch-fail">⚠️ 以下 ' + fails.length + ' 个未能生成分享链接：' + esc(fails.join('、')) + '</div>';
+  }
+  if(!shares.length && !fails.length){
+    html = '<div class="modal-error">没有可分享的资源</div>';
+  }
+  $('#batchModalTitle').textContent = '📤 批量分享完成';
+  $('#batchModalSub').textContent = '共处理 ' + (shares.length + fails.length) + ' 个资源';
+  $('#batchModalBody').innerHTML = html;
+  $('#batchModalOk').style.display = '';
+  const copyBtn = $('#copyBatchText');
+  if(copyBtn) copyBtn.onclick = ()=>copyShare(copyBtn, $('#batchText').value);
+}
+function closeBatchModal(){ if(batchBusy) return; $('#batchModal').style.display = 'none'; }
+$('#batchModalClose').onclick = closeBatchModal;
+$('#batchModalOk').onclick = closeBatchModal;
+$('#batchModal').addEventListener('click', e=>{ if(e.target===$('#batchModal')) closeBatchModal(); });
+
+async function batchShare(){
+  if(batchBusy) return;
+  const items = [...selected].map(i => window._items[i]).filter(Boolean);
+  if(!items.length){ alert('请先勾选要批量分享的资源'); return; }
+  batchBusy = true;
+  showBatchProgress(items.length);
+  const shares = [], fails = [];
+  for(let k = 0; k < items.length; k++){
+    const it = items[k];
+    setBatchProgress(k + 1, items.length, it.note);
+    try{
+      const r = await fetch('/api/get-resource', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({url:it.url, note:it.note})});
+      const j = await r.json();
+      if(j.success && j.shares && j.shares.length){
+        j.shares.forEach(s => shares.push({title:s.title || it.note, share_url:s.share_url}));
+      }else{
+        fails.push((it.note || it.url || '').slice(0, 20));
+      }
+    }catch(e){
+      fails.push((it.note || it.url || '').slice(0, 20));
+    }
+  }
+  batchBusy = false;
+  selected.clear();
+  syncChecks();
+  loadHistory();
+  showBatchResult(shares, fails);
+}
+$('#batchShareBtn').onclick = batchShare;
+if(batchMode) setBatchMode(true);
 
 /* ---------- bind events ---------- */
 $('#prevPage').onclick = ()=>{ if(curPage>1){ curPage--; renderPage(); window.scrollTo({top:0,behavior:'smooth'}); } };

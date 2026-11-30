@@ -44,7 +44,9 @@ def is_local_pool_enabled():
 def _load_env():
     try:
         from dotenv import load_dotenv
-        load_dotenv(PROJECT_ROOT / ".env")
+        # .env 是本项目唯一配置文件；override=True 保证改完 .env 立即生效，
+        # 否则常驻进程（如 Flask reloader 父进程）会把旧值一直带在 os.environ 里。
+        load_dotenv(PROJECT_ROOT / ".env", override=True)
     except ImportError:
         pass
 
@@ -227,6 +229,15 @@ def get_web_folder_fid() -> str:
     """
     _load_env()
     return _get("QUARK_WEB_FOLDER_FID", "0aba66a37c8d49d89c1be9300d56fe00") or "0"
+
+
+def get_web_share_with_fid() -> str:
+    """Web 转存分享时一起打包进每条分享链接的额外 fid（如引流 PDF）。
+
+    空字符串表示不打包。可在 .env 的 WEB_SHARE_WITH_FID 配置，改后无需动代码。
+    """
+    _load_env()
+    return _get("WEB_SHARE_WITH_FID", "") or ""
 
 
 def get_pansou_api_url() -> str:

@@ -26,7 +26,8 @@ TASK_LOCK = threading.Lock()
 
 from adapters import ADAPTERS
 from core.config import (get_pansou_api_url, get_pansou_health_url,
-                         get_web_folder_fid, get_yinliu_files,
+                         get_web_folder_fid, get_web_share_with_fid,
+                         get_yinliu_files,
                          load_config as load_full_config)
 from core import pansou_launcher, pansou_check
 
@@ -102,7 +103,7 @@ def clear_preview_cache():
 def run_adapter(platform, kw, include, exclude, count, preview_only=False,
                 selected_items=None, check_links=None,
                 folder_fid_override=None, skip_feishu=False, skip_bitable=False,
-                yinliu_files_override=None):
+                yinliu_files_override=None, extra_fid=None, notify=None):
     """在线程中运行适配器，返回结果 dict。"""
     if platform not in ADAPTERS:
         return {"code": 400, "message": f"未知平台: {platform}"}
@@ -125,6 +126,12 @@ def run_adapter(platform, kw, include, exclude, count, preview_only=False,
         # web 转存专用：覆盖引流文件列表（如只上传 PDF，跳过视频）
         if yinliu_files_override is not None and "yinliu_files_override" in params:
             kwargs["yinliu_files_override"] = yinliu_files_override
+        # web 转存专用：附带 fid 一起打包进分享链接（仅 quark 支持）
+        if extra_fid and "extra_fid" in params:
+            kwargs["extra_fid"] = extra_fid
+        # web 转存不走定时任务的通知通道（baidu 适配器支持 notify 开关）
+        if notify is not None and "notify" in params:
+            kwargs["notify"] = notify
         return ADAPTERS[platform](**kwargs)
     except Exception as e:
         log_run(f"任务执行失败: {e}", "ERROR")
@@ -318,10 +325,10 @@ def api_search():
         if request.method == "POST":
             data = request.get_json(silent=True) or {}
             kw = (data.get("q") or data.get("kw") or "").strip()
-            cloud = (data.get("cloud") or "quark").strip()
+            cloud = (data.get("cloud") or "baidu").strip()
         else:
             kw = (request.args.get("q") or request.args.get("kw") or "").strip()
-            cloud = (request.args.get("cloud") or "quark").strip()
+            cloud = (request.args.get("cloud") or "baidu").strip()
         if not kw:
             return jsonify({"success": False, "message": "请输入搜索关键词"}), 400
 
@@ -416,16 +423,30 @@ def _save_get_history(records):
         log_run(f"保存获取历史失败: {e}", "ERROR")
 
 
+def _write_get_resource_to_feishu(shares, cloud):
+    """把转存成功的分享链接写入飞书多维表格（失败不影响转存结果）。"""
+    try:
+        from core.post_share import write_feishu_bitable
+        result = write_feishu_bitable(load_full_config(), shares, platform=cloud)
+        log_run(f"飞书表格写入({cloud}): {result}")
+    except Exception as e:
+        log_run(f"飞书表格写入异常({cloud}): {e}", "ERROR")
+
+
 @app.route("/api/get-resource", methods=["POST"])
 def api_get_resource():
-    """点击"获取资源"：转存单条资源到自己的夸克网盘，返回自己的分享链接。"""
+    """点击"获取资源"：转存单条资源（百度/夸克）到自己的网盘，返回分享链接。"""
     try:
         data = request.get_json(silent=True) or {}
         url = (data.get("url") or "").strip()
         note = (data.get("note") or "").strip()
-        if not url or "pan.quark.cn" not in url:
+        if "pan.baidu.com" in url:
+            cloud, cloud_name = "baidu", "百度"
+        elif "pan.quark.cn" in url:
+            cloud, cloud_name = "quark", "夸克"
+        else:
             return jsonify({"success": False,
-                            "message": "仅支持夸克网盘链接（pan.quark.cn）"}), 400
+                            "message": "仅支持百度（pan.baidu.com）或夸克（pan.quark.cn）网盘链接"}), 400
 
         # 幂等：若该资源此前已成功转存过，直接回显已有链接，不重复转存/推送
         # （否则适配器会按"已推送"过滤掉，导致 share_results 为空、误报成功文案）
@@ -439,21 +460,28 @@ def api_get_resource():
                 "original_url": h.get("original_url") or url,
                 "time": h.get("time", ""),
             } for h in cached]
+            _write_get_resource_to_feishu(out, cloud)
             return jsonify({"success": True, "shares": out, "cached": True,
                             "message": "该资源此前已转存，为你显示已有分享链接"})
 
-        # 只转存夸克；单条即可
+        # 单条转存：百度走 baidu 适配器，夸克走 quark 适配器
         item = {"url": url, "note": note or url}
-        log_run(f"获取资源: {item['note'][:50]} | {url}")
+        log_run(f"获取资源({cloud_name}): {item['note'][:50]} | {url}")
 
-        # 关闭 PanSou 预检：搜索结果本身已标注有效，且 check_links 常误判
-        # 真失效的链接会让转存步骤自然报错，无需前置拦截
-        result = run_adapter("quark", count=1, kw=None, include=[],
-                             exclude=[], preview_only=False,
-                             selected_items=[item], check_links=False,
-                             folder_fid_override=get_web_folder_fid(),
-                             skip_feishu=True, skip_bitable=True,
-                             yinliu_files_override=_web_yinliu_pdf_only())
+        if cloud == "baidu":
+            result = run_adapter("baidu", count=1, kw=None, include=[],
+                                 exclude=[], preview_only=False,
+                                 selected_items=[item], notify=False)
+        else:
+            # 关闭 PanSou 预检：搜索结果本身已标注有效，且 check_links 常误判
+            # 真失效的链接会让转存步骤自然报错，无需前置拦截
+            result = run_adapter("quark", count=1, kw=None, include=[],
+                                 exclude=[], preview_only=False,
+                                 selected_items=[item], check_links=False,
+                                 folder_fid_override=get_web_folder_fid(),
+                                 skip_feishu=True, skip_bitable=True,
+                                 yinliu_files_override=_web_yinliu_pdf_only(),
+                                 extra_fid=get_web_share_with_fid())
         shares = [r for r in (result.get("share_results") or [])
                   if isinstance(r, dict) and r.get("share_url")]
         if not shares:
@@ -482,8 +510,12 @@ def api_get_resource():
         hist = out + hist
         _save_get_history(hist[:200])
 
+        # 转存成功后同步写入飞书多维表格（baidu 适配器 notify=False 不写表，
+        # quark 适配器自带写入；此处统一兜底，重名由 bitable 侧去重）
+        _write_get_resource_to_feishu(shares, cloud)
+
         return jsonify({"success": True, "shares": out,
-                        "message": f"已转存 {len(out)} 个到我的夸克网盘"})
+                        "message": f"已转存 {len(out)} 个到我的{cloud_name}网盘"})
     except Exception as e:
         log_run(f"获取资源异常: {e}", "ERROR")
         return jsonify({"success": False, "message": str(e)}), 500
