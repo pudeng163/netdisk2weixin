@@ -5,3 +5,4 @@ PyYAML
 colorama>=0.4.6
 retrying>=1.3.4
 flask
+websocket-client>=1.6.0

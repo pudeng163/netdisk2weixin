@@ -95,6 +95,13 @@ def load_config():
     xunlei_refresh_token = _get("XUNLEI_REFRESH_TOKEN", "")
     xunlei_count = _get("XUNLEI_COUNT", None, int)
     xunlei_target_folder = _get("XUNLEI_TARGET_FOLDER", None)
+    # 迅雷转存后注入的自己的引流文件（可多个，逗号分隔）。
+    # 未配置时回退到夸克的引流 PDF，避免重复配置。
+    xunlei_yinliu_files = _split_csv(_get("XUNLEI_YINLIU_FILES", "")) or \
+        _split_csv(_get("QUARK_YINLIU_FILES", "") or _get("QUARK_YINLIU_PDF", ""))
+    # 迅雷引流清理独立开关（夸克的 CLEAN_YINLIU=false 不影响这里）
+    xunlei_clean_yinliu = _get("XUNLEI_CLEAN_YINLIU", True,
+                              lambda v: v.lower() in ("1", "true", "yes"))
 
     quark_cookie = _get("QUARK_COOKIE", "")
     quark_count = _get("QUARK_COUNT", None, int)
@@ -131,6 +138,8 @@ def load_config():
             "refresh_token": xunlei_refresh_token,
             "count": xunlei_count if xunlei_count is not None else count,
             "target_folder": xunlei_target_folder or target_folder,
+            "yinliu_files": xunlei_yinliu_files,
+            "clean_yinliu": xunlei_clean_yinliu,
         },
         "quark": {
             "cookie": quark_cookie,

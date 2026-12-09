@@ -78,6 +78,10 @@
   .hot a{padding:5px 13px;background:var(--surface);border:1px solid var(--line);
        border-radius:999px;color:var(--sub);cursor:pointer;transition:.2s;backdrop-filter:var(--blur)}
   .hot a:hover{color:var(--primary);border-color:var(--primary);transform:translateY(-1px)}
+  .hot-list{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center}
+  .hot-refresh{padding:5px 12px;background:transparent;border:1px dashed var(--line);
+       border-radius:999px;color:var(--sub);font-size:12px;cursor:pointer;transition:.2s;white-space:nowrap}
+  .hot-refresh:hover{color:var(--primary);border-color:var(--primary)}
 
   /* ---------- filter bar ---------- */
   .filter-bar{display:flex;gap:8px;overflow-x:auto;padding:4px 0 18px;scrollbar-width:none}
@@ -291,17 +295,17 @@
     </div>
     <div class="hot">
       <span>热门：</span>
-      <a data-kw="语文">语文</a><a data-kw="数学">数学</a><a data-kw="英语">英语</a>
-      <a data-kw="动画">动画</a><a data-kw="小说">小说</a><a data-kw="教程">教程</a>
+      <span class="hot-list" id="hotList"></span>
+      <button type="button" class="hot-refresh" id="hotRefresh" title="换一批热门词">换一批</button>
     </div>
   </section>
 
   <div class="filter-bar" id="filterBar">
     <button class="filter-btn" data-cloud="quark">夸克</button>
     <button class="filter-btn active" data-cloud="baidu">百度</button>
+    <button class="filter-btn" data-cloud="xunlei">迅雷</button>
     <!-- 后续按需放出：
     <button class="filter-btn" data-cloud="all">全部</button>
-    <button class="filter-btn" data-cloud="xunlei">迅雷</button>
     <button class="filter-btn" data-cloud="aliyun">阿里</button>
     <button class="filter-btn" data-cloud="uc">UC</button>
     <button class="filter-btn" data-cloud="115">115</button>
@@ -674,7 +678,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeShareModal();})
 // 批量模式密码只存服务端 .env，由 /api/batch/unlock 校验，不下发到页面；
 // batch_enabled 仅表示是否在 .env 配置了密码（未配置则隐藏批量入口）。
 const BATCH_ENABLED = {{ batch_enabled|tojson }};
-const SEARCH_SITE = window.location.origin + '/search';
+const SEARCH_SITE = window.location.origin;
 let batchMode = sessionStorage.getItem('aliso-batch') === '1';
 let batchBusy = false;
 const selected = new Set();
@@ -823,8 +827,18 @@ async function batchShare(){
     setBatchProgress(k + 1, items.length, it.note);
     try{
       const r = await fetch('/api/get-resource', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({url:it.url, note:it.note})});
+        body:JSON.stringify({url:it.url, note:it.note, batch:true})});
       const j = await r.json();
+      if(j.code === 401){
+        // 服务端 session 失效（如服务重启/换密钥）：逐条重试只会全部报
+        // "未能生成分享链接"，直接提示重新输密码更清楚
+        batchBusy = false;
+        closeBatchModal();
+        setBatchMode(false);
+        openPwdModal();
+        $('#pwdErr').textContent = j.message || '批量授权已失效，请重新输入密码';
+        return;
+      }
       if(j.success && j.shares && j.shares.length){
         j.shares.forEach(s => shares.push({title:s.title || it.note, share_url:s.share_url}));
       }else{
@@ -853,7 +867,28 @@ $('#prevPage').onclick = ()=>{ if(curPage>1){ curPage--; renderPage(); window.sc
 $('#nextPage').onclick = ()=>{ curPage++; renderPage(); window.scrollTo({top:0,behavior:'smooth'}); };
 $('#btnSearch').onclick = ()=>doSearch($('#kw').value);
 $('#kw').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch($('#kw').value)});
-document.querySelectorAll('.hot a').forEach(a=>{a.onclick=()=>doSearch(a.dataset.kw)});
+/* ---------- hot keywords: 6 random per load, refresh to reshuffle ---------- */
+const HOT_POOL = ['语文','数学','英语','动画','小说','教程','电影','电视剧','纪录片','漫画',
+  '考研','公考','雅思','编程','AI','摄影','音乐','游戏','健身','烘焙','简历','PPT','Excel',
+  '有声书','儿童绘本','法律','医学','历史','科普'];
+let hotShown = [];
+function renderHot(avoidRepeat){
+  const pool = HOT_POOL.slice();
+  for(let i=pool.length-1;i>0;i--){
+    const j = Math.floor(Math.random()*(i+1));
+    [pool[i],pool[j]] = [pool[j],pool[i]];
+  }
+  let next = pool.slice(0,6);
+  if(avoidRepeat && hotShown.length===6 &&
+     next.slice().sort().join('|')===hotShown.slice().sort().join('|')){
+    next = pool.slice(6,12);
+  }
+  hotShown = next;
+  $('#hotList').innerHTML = next.map(k=>`<a data-kw="${esc(k)}">${esc(k)}</a>`).join('');
+  document.querySelectorAll('#hotList a').forEach(a=>{a.onclick=()=>doSearch(a.dataset.kw)});
+}
+renderHot();
+$('#hotRefresh').onclick = ()=>renderHot(true);
 document.querySelectorAll('.filter-btn').forEach(b=>{
   b.onclick=()=>{
     document.querySelectorAll('.filter-btn').forEach(x=>x.classList.remove('active'));

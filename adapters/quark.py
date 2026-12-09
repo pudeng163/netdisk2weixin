@@ -1031,7 +1031,8 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
                                 include=None, exclude=None, preview_only=False,
                                 selected_items=None, folder_fid="0",
                                 force=False, filter_cfg=None,
-                                check_links_arg=None, extra_fid=""):
+                                check_links_arg=None, extra_fid="",
+                                notify=True):
     # 引流文件列表：pdf_path 传 str（兼容旧调用）或 list
     yinliu_files = [pdf_path] if isinstance(pdf_path, str) else list(pdf_path or [])
     manager = QuarkPanFileManager(cookie=quark_cookie)
@@ -1284,22 +1285,25 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
     feishu_result = None
     # 统一收口：企微 + 飞书 bot + 飞书 bitable（core.post_share）
     # 成功 -> 推摘要 + 写表；全失败 -> 推失败通知（不写表）
-    success_shares = [r for r in share_results
-                      if isinstance(r, dict) and r.get("share_url")]
-    try:
-        from core.post_share import send_messages, write_feishu_bitable
-        _cfg = load_config()
-    except Exception:
-        _cfg = {}
-    _cfg.setdefault("wechat", {})
-    if webhook_url:
-        _cfg["wechat"]["webhook_url"] = webhook_url
-    if success_shares or share_results:
-        m = send_messages(_cfg, success_shares, kw=kw, failed=not success_shares)
-        wechat_result = m["wechat"]
-        feishu_bot_result = m["feishu"]
-    if success_shares:
-        feishu_result = write_feishu_bitable(_cfg, success_shares, platform="quark")
+    # notify=False 时（web 转存由 Web 层统一推送）本段整体跳过，
+    # 否则推送会发生在适配器返回之前，导致企微早于页面显示收到链接。
+    if notify:
+        success_shares = [r for r in share_results
+                          if isinstance(r, dict) and r.get("share_url")]
+        try:
+            from core.post_share import send_messages, write_feishu_bitable
+            _cfg = load_config()
+        except Exception:
+            _cfg = {}
+        _cfg.setdefault("wechat", {})
+        if webhook_url:
+            _cfg["wechat"]["webhook_url"] = webhook_url
+        if success_shares or share_results:
+            m = send_messages(_cfg, success_shares, kw=kw, failed=not success_shares)
+            wechat_result = m["wechat"]
+            feishu_bot_result = m["feishu"]
+        if success_shares:
+            feishu_result = write_feishu_bitable(_cfg, success_shares, platform="quark")
 
     return {
         "code": 200,
@@ -1318,20 +1322,23 @@ async def _batch_save_and_share(count, webhook_url, kuake_cli, pdf_path,
 
 
 def run(count=None, kw=None, include=None, exclude=None, preview_only=False, force=False,
-        selected_items=None, platform_cfg=None, check_links=None, extra_fid=None):
+        selected_items=None, platform_cfg=None, check_links=None, extra_fid=None,
+        notify=True):
     """夸克网盘转存分享主流程（统一接口，同步封装）。
 
     Args:
         check_links: 转存前是否用 PanSou 预检链接有效性。
             None=跟随 .env 的 PANSOU_CHECK_ENABLED（默认开启）；
             True=强制开启；False=强制关闭（CLI 的 --no-check-links）。
+        notify: 是否在本适配器内推送企微/飞书并写飞书表格。
+            web 转存传 False，改由 Web 层在返回链接前统一推送。
     """
     config = load_config()
     quark = config["quark"]
     quark_cookie = quark.get("cookie", "")
     if count is None:
         count = quark.get("count") or config["count"]
-    webhook_url = config.get("wechat", {}).get("webhook_url", "")
+    webhook_url = config.get("wechat", {}).get("webhook_url", "") if notify else ""
     kuake_cli = get_kuake_cli(config)
     pdf_path = get_yinliu_files(config)
     folder_fid = quark.get("folder_fid", "0") or "0"
@@ -1355,4 +1362,5 @@ def run(count=None, kw=None, include=None, exclude=None, preview_only=False, for
         selected_items=selected_items, folder_fid=folder_fid,
         force=force, filter_cfg=filter_cfg,
         check_links_arg=check_links, extra_fid=extra_fid,
+        notify=notify,
     ))

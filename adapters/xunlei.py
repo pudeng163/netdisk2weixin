@@ -19,6 +19,8 @@ XUNLEI_REFRESH_TOKEN，其次 data/xunlei_token.json，最后回退到默认路�
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import random
@@ -26,15 +28,19 @@ import re
 import sys
 import threading
 import time
-from datetime import datetime
+import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
 from core import cache
-from core.config import load_config, DATA_DIR, SHARE_DIR
+from core.config import load_config, resolve_path, DATA_DIR, SHARE_DIR
 from core.logger import log_print
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = ROOT / ".env"
 
 # ==================== 常量 ====================
 
@@ -58,9 +64,19 @@ XUNLEI_HEADERS = {
 }
 
 # 固定设备 ID 和 captcha 签名（三者配套，不可单独修改）
+# 注意：静态签名会随风控失效。可用 tools/xunlei_cookie_to_token.py 从浏览器
+# 抓取新的 captcha_sign/timestamp 写入 .env 的 XUNLEI_CAPTCHA_SIGN /
+# XUNLEI_CAPTCHA_TIMESTAMP，下面 _captcha_credentials() 会优先读这两个值。
 DEVICE_ID = "925b7631473a13716b791d7f28289cad"
 CAPTCHA_SIGN = "1.fe2108ad808a74c9ac0243309242726c"
 CAPTCHA_TIMESTAMP = "1645241033384"
+
+
+def _captcha_credentials() -> Tuple[str, str]:
+    """返回 (captcha_sign, timestamp)，优先用 .env 里浏览器抓取的最新值。"""
+    sign = os.getenv("XUNLEI_CAPTCHA_SIGN", "").strip() or CAPTCHA_SIGN
+    ts = os.getenv("XUNLEI_CAPTCHA_TIMESTAMP", "").strip() or CAPTCHA_TIMESTAMP
+    return sign, ts
 
 FILE_LIST_FILTERS = json.dumps({
     "phase": {"eq": "PHASE_TYPE_COMPLETE"},
@@ -115,6 +131,36 @@ def _get_default_token_file() -> Path:
     return DATA_DIR / "xunlei_token.json"
 
 
+def _read_env_token() -> str:
+    """直接读 .env，避免常驻进程里 os.environ 残留旧值。"""
+    try:
+        text = ENV_FILE.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    match = re.search(r"^XUNLEI_REFRESH_TOKEN=(.*)$", text, flags=re.M)
+    if not match:
+        return ""
+    return match.group(1).strip().strip('"\'')
+
+
+def _write_env_token(token: str) -> None:
+    """把轮换后的 token 同步回 .env（原子写），下次启动/常驻进程都读新值。"""
+    try:
+        if not ENV_FILE.exists():
+            return
+        text = ENV_FILE.read_text(encoding="utf-8")
+        line = f"XUNLEI_REFRESH_TOKEN={token}"
+        if re.search(r"^XUNLEI_REFRESH_TOKEN=.*$", text, flags=re.M):
+            text = re.sub(r"^XUNLEI_REFRESH_TOKEN=.*$", line, text, flags=re.M)
+        else:
+            text = text.rstrip("\n") + "\n" + line + "\n"
+        tmp = ENV_FILE.parent / ".env.xunlei.tmp"
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, ENV_FILE)
+    except Exception as exc:
+        log_print(f"[xunlei] 同步 .env token 失败: {exc}", "WARNING")
+
+
 # ==================== token 持久化 ====================
 
 class TokenStore:
@@ -132,6 +178,14 @@ class TokenStore:
         except Exception:
             return ""
 
+    def updated_at(self) -> float:
+        """token 文件写入时间，用来和 .env 比较谁更新。"""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return float(data.get("updated_at") or 0)
+        except Exception:
+            return 0.0
+
     def save(self, refresh_token: str) -> None:
         if not self.path or not refresh_token:
             return
@@ -143,6 +197,11 @@ class TokenStore:
             )
         except Exception as exc:
             log_print(f"[xunlei] token 保存失败: {exc}", "WARNING")
+            return
+        # refresh_token 每次刷新都会轮换：必须同步 .env，否则下次仍拿旧 token
+        # 去换 access_token，报 "has been refresh at ..." 并导致转存全失败
+        _write_env_token(refresh_token)
+        os.environ["XUNLEI_REFRESH_TOKEN"] = refresh_token
 
 
 # ==================== 迅雷网盘客户端 ====================
@@ -219,6 +278,7 @@ class XunleiClient:
 
     def _refresh_captcha_token(self) -> bool:
         url = f"{AUTH_BASE}/v1/shield/captcha/init"
+        sign, ts = _captcha_credentials()
         data = {
             "client_id": CLIENT_ID,
             "action": "get:/drive/v1/share",
@@ -228,9 +288,9 @@ class XunleiClient:
                 "phone_number": "",
                 "email": "",
                 "package_name": "pan.xunlei.com",
-                "client_version": "1.45.0",
-                "captcha_sign": CAPTCHA_SIGN,
-                "timestamp": CAPTCHA_TIMESTAMP,
+                "client_version": os.getenv("XUNLEI_CLIENT_VERSION", "1.45.0").strip(),
+                "captcha_sign": sign,
+                "timestamp": ts,
                 "user_id": self._user_id or "0",
             },
         }
@@ -456,6 +516,166 @@ class XunleiClient:
 
     def mkdir(self, path: str) -> str:
         return self.resolve_fid(path, create=True)
+
+    def get_file(self, fid: str) -> Optional[Dict[str, Any]]:
+        """读取单个文件/文件夹信息（只读）。"""
+        return self._safe_call(f"{API_BASE}/drive/v1/files/{fid}") or None
+
+    def rename(self, fid: str, new_name: str) -> bool:
+        """重命名网盘中的文件/文件夹。"""
+        self._check(
+            self._request(
+                "PATCH",
+                f"{API_BASE}/drive/v1/files/{fid}",
+                body={"name": new_name},
+            )
+        )
+        return True
+
+    def trash(self, fid: str) -> bool:
+        """把文件/文件夹移入回收站（迅雷没有直接的永久删除接口）。"""
+        self._check(
+            self._request(
+                "PATCH",
+                f"{API_BASE}/drive/v1/files/{fid}/trash",
+                params={"space": ""},
+                body={},
+            )
+        )
+        return True
+
+    @staticmethod
+    def _gcid(path: str) -> str:
+        """计算迅雷 GCID：每块 SHA1，再对块摘要序列做 SHA1。"""
+        size = os.path.getsize(path)
+        chunk = 0x40000
+        while size // chunk > 0x200 and chunk < 0x200000:
+            chunk *= 2
+        outer = hashlib.sha1()
+        with open(path, "rb") as f:
+            while True:
+                block = f.read(chunk)
+                if not block:
+                    break
+                outer.update(hashlib.sha1(block).digest())
+        return outer.hexdigest()
+
+    @staticmethod
+    def _s3_put(params: Dict[str, str], data: bytes, content_type: str = "") -> bool:
+        """用 AWS SigV4 把字节流传到迅雷 upload init 返回的 S3 桶。"""
+        endpoint = str(params.get("endpoint") or "").rstrip("/")
+        bucket = str(params.get("bucket") or "")
+        prefix = bucket + "."
+        if endpoint.startswith("https://" + prefix):
+            endpoint = "https://" + endpoint[len("https://" + prefix):]
+        elif endpoint.startswith(prefix):
+            endpoint = endpoint[len(prefix):]
+        # key 可能已编码，这里只做最小转义，避免二次编码
+        key = str(params.get("key") or "").lstrip("/")
+        canonical_uri = "/" + urllib.parse.quote(key, safe="/")
+        host = urllib.parse.urlparse(endpoint).netloc
+        region = "xunlei"
+        amz_date = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = amz_date[:8]
+        ak = str(params.get("access_key_id") or "")
+        sk = str(params.get("access_key_secret") or "")
+        token = str(params.get("security_token") or "")
+        payload_hash = hashlib.sha256(data).hexdigest()
+        signed_headers = "host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
+        canonical_headers = (
+            f"host:{host}\n"
+            f"x-amz-content-sha256:{payload_hash}\n"
+            f"x-amz-date:{amz_date}\n"
+            f"x-amz-security-token:{token}\n"
+        )
+        canonical_request = "\n".join([
+            "PUT", canonical_uri, "", canonical_headers, signed_headers, payload_hash,
+        ])
+        scope = f"{date_stamp}/{region}/s3/aws4_request"
+        string_to_sign = "\n".join([
+            "AWS4-HMAC-SHA256", amz_date, scope,
+            hashlib.sha256(canonical_request.encode()).hexdigest(),
+        ])
+
+        def _hmac(key_bytes: bytes, msg: str) -> bytes:
+            return hmac.new(key_bytes, msg.encode(), hashlib.sha256).digest()
+
+        k_date = _hmac(("AWS4" + sk).encode(), date_stamp)
+        k_region = _hmac(k_date, region)
+        k_service = _hmac(k_region, "s3")
+        k_signing = _hmac(k_service, "aws4_request")
+        signature = hmac.new(
+            k_signing, string_to_sign.encode(), hashlib.sha256
+        ).hexdigest()
+        authorization = (
+            f"AWS4-HMAC-SHA256 Credential={ak}/{scope}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        )
+        headers = {
+            "Host": host,
+            "x-amz-date": amz_date,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-security-token": token,
+            "Authorization": authorization,
+        }
+        if content_type:
+            headers["Content-Type"] = content_type
+        resp = requests.put(
+            endpoint + canonical_uri, data=data, headers=headers, timeout=120
+        )
+        if resp.status_code not in (200, 201, 204):
+            raise XunleiError(
+                f"S3 上传失败 HTTP {resp.status_code}: {resp.text[:200]}"
+            )
+        return True
+
+    def upload_file(self, local_path: str, parent_fid: str, name: str = "") -> bool:
+        """把本地文件上传到指定网盘目录；小文件走单段 S3 PUT。"""
+        p = Path(local_path)
+        if not p.exists():
+            raise XunleiError(f"引流文件不存在: {local_path}")
+        data = p.read_bytes()
+        body = {
+            "kind": "drive#file",
+            "parent_id": parent_fid,
+            "name": name or p.name,
+            "size": len(data),
+            "hash": self._gcid(str(p)),
+            "upload_type": "UPLOAD_TYPE_RESUMABLE",
+            "space": "",
+        }
+        result = self._check(
+            self._request("POST", f"{API_BASE}/drive/v1/files", body=body)
+        )
+        params = ((result.get("resumable") or {}).get("params") or {})
+        if not params:
+            # 秒传：服务端已存在相同 GCID
+            return True
+        self._s3_put(params, data)
+        return True
+
+    @staticmethod
+    def _strip_xl_suffix(name: str) -> str:
+        """把文件夹名末尾的随机 [xl_xxxxxxxx] 后缀换成引流后缀。"""
+        return re.sub(
+            r"\s*\[xl_[0-9a-fA-F]+\]\s*$", " 更多资源加kds3566", name or ""
+        ).strip()
+
+    def _rename_xl_folders(self, fids: List[str]) -> None:
+        """转存后重命名新文件夹，去掉随机 [xl_xxx] 后缀。失败不影响主流程。"""
+        for fid in fids:
+            try:
+                info = self.get_file(fid)
+                if not info or info.get("kind") != "drive#folder":
+                    continue
+                old_name = str(info.get("name") or "")
+                new_name = self._strip_xl_suffix(old_name)
+                if not new_name or new_name == old_name:
+                    continue
+                self.rename(fid, new_name)
+                log_print(f"[xunlei] 文件夹重命名: {old_name} -> {new_name}", "INFO")
+            except Exception as exc:
+                log_print(f"[xunlei] 文件夹重命名失败({fid}): {exc}", "WARNING")
 
     # ---------- 分享 ----------
 
@@ -712,6 +932,9 @@ class XunleiClient:
         result = self.wait_task(task_id)
         log_print(f"[xunlei save] {result.get('message')}，共 {len(selected)} 项", "SUCCESS")
 
+        # 新文件夹名末尾的 [xl_xxx] 随机后缀换成引流后缀
+        self._rename_xl_folders(result.get("save_as_fids") or [])
+
         return {
             "share_name": share_name,
             "target_dir": target_dir or "/",
@@ -726,16 +949,25 @@ class XunleiClient:
 def build_client(xunlei_cfg: Optional[Dict[str, Any]] = None) -> XunleiClient:
     """构造 XunleiClient。
 
-    refresh_token 优先级：.env XUNLEI_REFRESH_TOKEN → data/xunlei_token.json。
+    refresh_token 取最新的那个：token 文件（刷新后轮换落盘）与 .env（可能被
+    工具手动更新）按更新时间比较；两边现在会在每次轮换时自动同步。
     """
     store = TokenStore()
-    token = ""
-    if xunlei_cfg:
-        token = (xunlei_cfg.get("refresh_token") or "").strip()
-    if not token:
-        token = os.getenv("XUNLEI_REFRESH_TOKEN", "").strip()
-    if not token:
-        token = store.load()
+    cfg_token = (xunlei_cfg.get("refresh_token") or "").strip() if xunlei_cfg else ""
+    env_token = _read_env_token() or os.getenv("XUNLEI_REFRESH_TOKEN", "").strip()
+    file_token = store.load()
+    file_ts = store.updated_at()
+    try:
+        env_ts = ENV_FILE.stat().st_mtime if ENV_FILE.exists() else 0.0
+    except Exception:
+        env_ts = 0.0
+
+    if file_token and (not env_token or file_ts >= env_ts):
+        token = file_token
+    else:
+        token = env_token or cfg_token or file_token
+    if token:
+        os.environ["XUNLEI_REFRESH_TOKEN"] = token
     return XunleiClient(token, token_store=store)
 
 
@@ -767,9 +999,94 @@ def _collect_xunlei_items(pool: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def clean_yinliu_after_save(client: "XunleiClient", save_as_fids: List[str],
+                            filter_cfg: Optional[Dict[str, Any]],
+                            yinliu_files: List[str]) -> Dict[str, Any]:
+    """对转存结果做引流处理：改他人联系方式 → 删他人引流文件 → 上传自己的引流文件。
+
+    只在转存得到的新文件夹里操作，不碰用户原有目录。任何单步失败都记到
+    errors 里继续，绝不让引流清理中断主流程（转存/分享）。
+    """
+    result: Dict[str, Any] = {
+        "deleted": [], "renamed": [], "uploaded": [], "errors": [],
+    }
+    if not filter_cfg or not filter_cfg.get("enabled", True):
+        return result
+
+    from core.yinliu_filter import match_yinliu, rewrite_contact
+
+    keywords = filter_cfg.get("keywords") or None
+    extensions = filter_cfg.get("extensions") or None
+    max_bytes = int(filter_cfg.get("max_small_file_bytes", 5 * 1024 * 1024))
+    aggressive = bool(filter_cfg.get("aggressive_ext_check", False))
+    my_contact = filter_cfg.get("my_contact") or "kds3566"
+    excludes = filter_cfg.get("excludes") or []
+
+    # 只处理文件夹；单文件资源没有可注入引流文件的目录
+    folder_fids: List[str] = []
+    for fid in save_as_fids or []:
+        try:
+            info = client.get_file(fid)
+            if info and info.get("kind") == "drive#folder":
+                folder_fids.append(str(fid))
+        except Exception as exc:
+            result["errors"].append(f"读取转存项失败({fid}): {exc}")
+
+    def walk(parent_fid: str, prefix: str) -> None:
+        for it in client.ls(parent_fid):
+            name = it.get("file_name") or ""
+            path = f"{prefix}/{name}".strip("/")
+            fid = it.get("fid") or ""
+            if it.get("dir"):
+                walk(fid, path)
+                continue
+
+            # 先改名：把文件名里别人的微信/QQ号换成自己的
+            new_name = rewrite_contact(name, my_contact)
+            if new_name:
+                try:
+                    client.rename(fid, new_name)
+                    result["renamed"].append(path)
+                    name = new_name
+                except Exception as exc:
+                    result["errors"].append(f"改名失败 {path}: {exc}")
+
+            # 再判引流文件：命中即移入回收站
+            is_yinliu, reason = match_yinliu(
+                name, size=it.get("size", 0), keywords=keywords,
+                extensions=extensions, max_small_file_bytes=max_bytes,
+                extra_excludes=excludes, aggressive_ext_check=aggressive,
+            )
+            if is_yinliu:
+                try:
+                    client.trash(fid)
+                    result["deleted"].append(f"{path} ({reason})")
+                except Exception as exc:
+                    result["errors"].append(f"删除引流文件失败 {path}: {exc}")
+
+    for fid in folder_fids:
+        try:
+            walk(fid, "")
+        except Exception as exc:
+            result["errors"].append(f"扫描文件夹失败({fid}): {exc}")
+
+        # 上传自己的引流文件到该文件夹根目录
+        for rel in yinliu_files or []:
+            local = resolve_path(rel)
+            if not Path(local).exists():
+                result["errors"].append(f"引流文件不存在: {local}")
+                continue
+            try:
+                client.upload_file(str(local), fid)
+                result["uploaded"].append(f"{fid}/{Path(local).name}")
+            except Exception as exc:
+                result["errors"].append(f"上传引流文件失败: {exc}")
+
+    return result
+
+
 def run(
     count=None,
-    kw=None,
     include=None,
     exclude=None,
     preview_only=False,
@@ -777,6 +1094,7 @@ def run(
     selected_items=None,
     platform_cfg=None,
     check_links=None,
+    notify=True,
 ):
     """迅雷网盘转存分享主流程（统一接口）。
 
@@ -873,6 +1191,25 @@ def run(
                 raise XunleiError("转存未返回摘要")
             save_success_count += 1
             log_print(f"  转存成功: {save_summary.get('message', '')}", "SUCCESS")
+
+            # 1.5) 引流处理：删他人引流文件 → 上传自己的引流文件（失败不影响主流程）
+            if xunlei.get("clean_yinliu", True):
+                try:
+                    filter_cfg = dict(config.get("clean_yinliu") or {})
+                    filter_cfg["enabled"] = True
+                    yl = clean_yinliu_after_save(
+                        client, save_summary.get("save_as_fids") or [],
+                        filter_cfg, xunlei.get("yinliu_files") or [],
+                    )
+                    if yl["deleted"] or yl["renamed"] or yl["uploaded"]:
+                        log_print(
+                            f"  引流处理: 删 {len(yl['deleted'])} / 改名 {len(yl['renamed'])} "
+                            f"/ 上传 {len(yl['uploaded'])}", "INFO",
+                        )
+                    for err in yl["errors"][:5]:
+                        log_print(f"  引流处理警告: {err}", "WARNING")
+                except Exception as exc:
+                    log_print(f"  引流处理异常（不影响转存）: {exc}", "WARNING")
         except XunleiError as exc:
             log_print(f"  转存失败: {exc}", "ERROR")
             _write_history(note, url, "SAVE_FAIL")
@@ -924,7 +1261,8 @@ def run(
     feishu_bot_result = None
     feishu_result = None
     success_shares = [r for r in share_results if r.get("share_url")]
-    if success_shares:
+    # web 转存场景由调用方统一写飞书表格，这里跳过推送避免重复通知
+    if notify and success_shares:
         try:
             from core.post_share import send_messages, write_feishu_bitable
             config = load_config()

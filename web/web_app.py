@@ -5,15 +5,26 @@
 """
 import os
 import json
+import secrets
 import threading
 import time
 import re
+from collections import deque
 from datetime import datetime
 
 import httpx
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, session
+
+from core.config import _load_env
+# web 模块在 main.py 里比 load_config() 先导入，这里显式读 .env，
+# 否则 WEB_SECRET_KEY 要等首次配置加载后才可见，重启后 session 仍会失效
+_load_env()
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+# 批量模式密码校验后会在 session 里打标记，用于区分"已授权的批量转存"。
+# 必须固定密钥：若每次启动随机生成，代码热更新/重启后旧 cookie 全部失效，
+# 批量分享会莫名返回 401「未能生成分享链接」。
+app.secret_key = os.environ.get("WEB_SECRET_KEY") or secrets.token_hex(32)
 
 CONFIG_FILE = os.path.join("data", "web_config.json")
 LOG_FILE = os.path.join("data", "logs", "web_run.log")
@@ -32,6 +43,9 @@ from core.config import (get_pansou_api_url, get_pansou_health_url,
 from core import pansou_launcher, pansou_check
 
 
+
+
+
 def ensure_dirs():
     os.makedirs("data", exist_ok=True)
     os.makedirs("data/logs", exist_ok=True)
@@ -48,6 +62,56 @@ def log_run(message, level="INFO"):
     except Exception:
         pass
     print(line.strip())
+
+
+# =====================================================================
+# 单 IP 转存限流：正常页面每 5 分钟最多 2 个、每天最多 10 个链接；
+# 批量模式（输对密码）不受限。
+# =====================================================================
+TRANSFER_WINDOW_SEC = 300
+TRANSFER_MAX_PER_MIN = 2
+DAILY_MAX_LINKS = 10
+_transfer_lock = threading.Lock()
+_transfer_times = {}  # ip -> deque(monotonic timestamps)
+_daily_counts = {}    # (ip, "YYYY-MM-DD") -> 当天已转存链接数
+_daily_date = None    # 当前统计日期，跨天清零
+
+
+def _client_ip():
+    # 直连部署，取远端 IP。不读 X-Forwarded-For：该头可被客户端伪造，绕过限流。
+    return request.remote_addr or "unknown"
+
+
+def _acquire_transfer_slot(ip):
+    """滑动窗口 + 每日上限限流，返回 (是否允许, 还需等待秒数, 拒绝原因)。"""
+    global _daily_date
+    now = time.monotonic()
+    today = datetime.now().strftime("%Y-%m-%d")
+    with _transfer_lock:
+        # 跨天清零；顺带清理长期不再访问的 IP，避免字典无限增长
+        if _daily_date != today:
+            _daily_counts.clear()
+            _daily_date = today
+        if len(_transfer_times) > 1000:
+            expired = [k for k, v in _transfer_times.items()
+                       if not v or now - v[-1] > TRANSFER_WINDOW_SEC]
+            for k in expired:
+                del _transfer_times[k]
+
+        times = _transfer_times.setdefault(ip, deque())
+        while times and now - times[0] >= TRANSFER_WINDOW_SEC:
+            times.popleft()
+        if len(times) >= TRANSFER_MAX_PER_MIN:
+            retry = max(1, int(TRANSFER_WINDOW_SEC - (now - times[0])))
+            return False, retry, f"每5分钟只允许{TRANSFER_MAX_PER_MIN}个，超过请联系kds3566"
+
+        used = _daily_counts.get((ip, today), 0)
+        if used >= DAILY_MAX_LINKS:
+            return False, 0, f"每天最多获取{DAILY_MAX_LINKS}个链接，超过请联系kds3566"
+
+        times.append(now)
+        _daily_counts[(ip, today)] = used + 1
+        return True, 0, ""
 
 
 def load_config():
@@ -102,8 +166,8 @@ def clear_preview_cache():
 
 def run_adapter(platform, kw, include, exclude, count, preview_only=False,
                 selected_items=None, check_links=None,
-                folder_fid_override=None, skip_feishu=False, skip_bitable=False,
-                yinliu_files_override=None, extra_fid=None, notify=None):
+                folder_fid_override=None, yinliu_files_override=None,
+                extra_fid=None, notify=None):
     """在线程中运行适配器，返回结果 dict。"""
     if platform not in ADAPTERS:
         return {"code": 400, "message": f"未知平台: {platform}"}
@@ -116,13 +180,9 @@ def run_adapter(platform, kw, include, exclude, count, preview_only=False,
         # 只有支持 check_links 的适配器（quark/xunlei）才透传
         if check_links is not None and "check_links" in params:
             kwargs["check_links"] = check_links
-        # web 转存专用：目标文件夹覆盖 + 关闭飞书（仅 quark 支持）
+        # web 转存专用：目标文件夹覆盖（仅 quark 支持）
         if folder_fid_override is not None and "folder_fid_override" in params:
             kwargs["folder_fid_override"] = folder_fid_override
-        if skip_feishu and "skip_feishu" in params:
-            kwargs["skip_feishu"] = True
-        if skip_bitable and "skip_bitable" in params:
-            kwargs["skip_bitable"] = True
         # web 转存专用：覆盖引流文件列表（如只上传 PDF，跳过视频）
         if yinliu_files_override is not None and "yinliu_files_override" in params:
             kwargs["yinliu_files_override"] = yinliu_files_override
@@ -152,7 +212,7 @@ def _web_yinliu_pdf_only():
         return []
 
 
-@app.route("/")
+@app.route("/manager")
 def index():
     config = load_config()
     return render_template("index.html", config=config,
@@ -297,7 +357,7 @@ def get_logs():
 # 搜索走 PanSou；点"获取资源"走 quark.run(selected_items) 转存到自己的网盘
 # =====================================================================
 
-@app.route("/search")
+@app.route("/")
 def search_page():
     """aliso.vip 风格的网盘搜索页。"""
     return render_template("search.html",
@@ -313,6 +373,8 @@ def api_batch_unlock():
     data = request.get_json(silent=True) or {}
     if (data.get("password") or "") != expected:
         return jsonify({"success": False, "message": "密码错误，请重试"}), 401
+    # 标记本次会话已通过批量密码校验，批量转存据此跳过单 IP 限流
+    session["batch_ok"] = True
     return jsonify({"success": True})
 
 
@@ -446,9 +508,23 @@ def _write_get_resource_to_feishu(shares, cloud):
         log_run(f"飞书表格写入异常({cloud}): {e}", "ERROR")
 
 
+def _push_get_resource_notice(shares, cloud):
+    """Web 转存成功后统一推送企微 + 飞书群机器人（失败不影响转存结果）。
+
+    适配器内 notify=False，推送收口到这里：在组装好分享链接、保存历史之后、
+    JSON 返回之前执行，避免企微早于页面显示收到链接。
+    """
+    try:
+        from core.post_share import send_messages
+        result = send_messages(load_full_config(), shares, kw=None, platform=cloud)
+        log_run(f"推送通知({cloud}): {result}")
+    except Exception as e:
+        log_run(f"推送通知异常({cloud}): {e}", "ERROR")
+
+
 @app.route("/api/get-resource", methods=["POST"])
 def api_get_resource():
-    """点击"获取资源"：转存单条资源（百度/夸克）到自己的网盘，返回分享链接。"""
+    """点击"获取资源"：转存单条资源（百度/夸克/迅雷）到自己的网盘，返回分享链接。"""
     try:
         data = request.get_json(silent=True) or {}
         url = (data.get("url") or "").strip()
@@ -457,9 +533,11 @@ def api_get_resource():
             cloud, cloud_name = "baidu", "百度"
         elif "pan.quark.cn" in url:
             cloud, cloud_name = "quark", "夸克"
+        elif "pan.xunlei.com" in url:
+            cloud, cloud_name = "xunlei", "迅雷"
         else:
             return jsonify({"success": False,
-                            "message": "仅支持百度（pan.baidu.com）或夸克（pan.quark.cn）网盘链接"}), 400
+                            "message": "仅支持百度（pan.baidu.com）、夸克（pan.quark.cn）或迅雷（pan.xunlei.com）网盘链接"}), 400
 
         # 幂等：若该资源此前已成功转存过，直接回显已有链接，不重复转存/推送
         # （否则适配器会按"已推送"过滤掉，导致 share_results 为空、误报成功文案）
@@ -477,7 +555,19 @@ def api_get_resource():
             return jsonify({"success": True, "shares": out, "cached": True,
                             "message": "该资源此前已转存，为你显示已有分享链接"})
 
-        # 单条转存：百度走 baidu 适配器，夸克走 quark 适配器
+        # 单 IP 限流：正常页面每 5 分钟最多转存 2 个、每天最多 10 个链接；
+        # 批量分享（密码已校验）不受限。缓存回显不算转存，放在幂等判断之后。
+        if data.get("batch") and not session.get("batch_ok"):
+            return jsonify({"success": False, "code": 401,
+                            "message": "批量授权已失效，请退出批量模式后重新输入密码"}), 401
+        if not (data.get("batch") and session.get("batch_ok")):
+            allowed, retry, reason = _acquire_transfer_slot(_client_ip())
+            if not allowed:
+                return jsonify({"success": False, "code": 429,
+                                "message": reason,
+                                "retry_after": retry}), 429
+
+        # 单条转存：分别走 baidu / quark / xunlei 适配器
         item = {"url": url, "note": note or url}
         log_run(f"获取资源({cloud_name}): {item['note'][:50]} | {url}")
 
@@ -485,14 +575,20 @@ def api_get_resource():
             result = run_adapter("baidu", count=1, kw=None, include=[],
                                  exclude=[], preview_only=False,
                                  selected_items=[item], notify=False)
+        elif cloud == "xunlei":
+            # 迅雷适配器自带转存+建分享；web 路径统一写飞书表格，关闭内部推送
+            result = run_adapter("xunlei", count=1, kw=None, include=[],
+                                 exclude=[], preview_only=False,
+                                 selected_items=[item], notify=False)
         else:
             # 关闭 PanSou 预检：搜索结果本身已标注有效，且 check_links 常误判
             # 真失效的链接会让转存步骤自然报错，无需前置拦截
+            # 适配器只做转存 + 建分享，推送统一收口到 Web 层（返回链接前）
             result = run_adapter("quark", count=1, kw=None, include=[],
                                  exclude=[], preview_only=False,
                                  selected_items=[item], check_links=False,
                                  folder_fid_override=get_web_folder_fid(),
-                                 skip_feishu=True, skip_bitable=True,
+                                 notify=False,
                                  yinliu_files_override=_web_yinliu_pdf_only(),
                                  extra_fid=get_web_share_with_fid())
         shares = [r for r in (result.get("share_results") or [])
@@ -510,9 +606,14 @@ def api_get_resource():
 
         out = []
         for s in shares:
+            share_url = s.get("share_url") or ""
+            # 迅雷提取码单独返回，拼进链接方便直接复制转发
+            pass_code = (s.get("pass_code") or s.get("passcode") or "").strip()
+            if pass_code and "pwd=" not in share_url:
+                share_url += ("&" if "?" in share_url else "?") + "pwd=" + pass_code
             rec = {
-                "title": s.get("title") or note,
-                "share_url": s.get("share_url"),
+                "title": s.get("title") or s.get("note") or note,
+                "share_url": share_url,
                 "original_url": s.get("original_url") or url,
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
@@ -523,8 +624,9 @@ def api_get_resource():
         hist = out + hist
         _save_get_history(hist[:200])
 
-        # 转存成功后同步写入飞书多维表格（baidu 适配器 notify=False 不写表，
-        # quark 适配器自带写入；此处统一兜底，重名由 bitable 侧去重）
+        # 转存成功后由 Web 层统一推送企微 + 飞书群机器人并写飞书表格
+        # （baidu/xunlei/quark 适配器均已关闭内部推送，避免重复；重名由 bitable 侧去重）
+        _push_get_resource_notice(shares, cloud)
         _write_get_resource_to_feishu(shares, cloud)
 
         return jsonify({"success": True, "shares": out,
@@ -536,8 +638,8 @@ def api_get_resource():
 
 @app.route("/api/get-history", methods=["GET"])
 def api_get_history():
-    """列出最近"我的分享"历史。"""
-    return jsonify({"success": True, "history": _load_get_history()})
+    """列出最近 15 条"我的分享"历史（本地仍保留更多记录用于重复转存回显）。"""
+    return jsonify({"success": True, "history": _load_get_history()[:15]})
 
 
 def start_web(port=5003):
