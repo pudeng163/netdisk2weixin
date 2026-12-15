@@ -182,7 +182,8 @@ def main():
             print("=" * 60)
             for r in result.get("results", []):
                 status_icon = "✅" if r["status"] == "success" else "❌"
-                print(f"{status_icon} [{r['platform']}] {r['original_url'][:60]}")
+                cache_tag = " [复用旧链接]" if r.get("from_cache") else ""
+                print(f"{status_icon}{cache_tag} [{r['platform']}] {r['original_url'][:60]}")
                 if r["new_url"]:
                     print(f"    → {r['new_url']}")
                 elif r["message"]:

@@ -5,8 +5,9 @@ import random
 import asyncio
 import urllib.parse
 
-from core.config import load_config, get_kuake_cli, get_yinliu_files, SHARE_DIR
+from core.config import load_config, get_kuake_cli, get_yinliu_files, SHARE_DIR, is_reuse_enabled
 from core.logger import log_print
+from core import link_store
 
 
 LINK_PATTERNS = [
@@ -326,6 +327,12 @@ def _save_and_share_baidu(url, password, target_folder):
 
 async def run_from_text(text, save_results=False, push_wechat=False, with_fid=None):
     config = load_config()
+    reuse_enabled = is_reuse_enabled()
+    if reuse_enabled:
+        st = link_store.stats()
+        log_print(f"转存去重已开启（映射表 {st['total']} 条，累计复用 {st['hits']} 次）", "INFO")
+    else:
+        log_print("转存去重已关闭（REUSE_SAVED_LINKS=false），本批每条都会重新转存", "INFO")
     links = extract_links(text)
 
     if not links:
@@ -356,39 +363,93 @@ async def run_from_text(text, save_results=False, push_wechat=False, with_fid=No
         password = link["password"]
         new_url = None
         error_msg = None
+        from_cache = False
 
         # 提取该链接在原文本中的「原文标题」：
         # 优先用行内/上一行的文案标题，避免推送时用的是分享接口返回的内部标题。
         # 详见 extract_origin_title 的文档（支持向上回溯 + 噪音过滤）。
         origin_title = extract_origin_title(new_text, link["span"], original_url)
 
-        try:
-            log_print(f"\n--- 处理 {i+1}/{len(links)}: [{platform}] {original_url[:60]} ---")
-            title = ""
-            size = ""
-            if platform == "quark":
-                result = await _save_and_share_quark(
-                    original_url, password, folder_fid, kuake_cli,
-                    pdf_path, folder_path, extra_fid=with_fid
+        # ── 去重：先查映射表，命中则直接复用旧分享链接，跳过转存 ──────────
+        # 查询前会做一次计数更新（last_used_at / hit_count），失败也不影响主流程。
+        cached = None
+        if reuse_enabled:
+            cached = link_store.get_cached(original_url, platform)
+            if cached and cached.get("new_url"):
+                new_url = cached["new_url"]
+                title = cached.get("title", "") or origin_title
+                size = cached.get("size", "")
+                from_cache = True
+                log_print(
+                    f"[{i+1}/{len(links)}] 命中已转存记录，直接复用旧链接（跳过转存）: "
+                    f"{original_url[:60]} → {new_url}",
+                    "SUCCESS",
                 )
-                sr = result["share_result"]
-                new_url = sr.get("share_url", "")
-                title = sr.get("title", "")
-                size = sr.get("size", "")
-                log_print(f"夸克转存+分享成功: {title}", "SUCCESS")
-            elif platform == "baidu":
-                result = _save_and_share_baidu(original_url, password, baidu_target)
-                sr = result["share_result"]
-                if isinstance(sr, dict):
-                    new_url = sr.get("url", "")
-                    title = sr.get("title", "")
-                    size = sr.get("size", "")
-                elif isinstance(sr, str):
-                    new_url = sr
-                log_print(f"百度转存+分享成功", "SUCCESS")
-        except Exception as e:
-            error_msg = str(e)
-            log_print(f"处理失败: {e}", "ERROR")
+                log_print(f"  复用链接累计命中 {cached.get('hit_count', 1)} 次", "INFO")
+
+        if not from_cache:
+            try:
+                log_print(f"\n--- 处理 {i+1}/{len(links)}: [{platform}] {original_url[:60]} ---")
+                title = ""
+                size = ""
+
+                if platform == "quark":
+                    from_cache_by_name = False
+                    # ── 方案B兜底：映射表没命中，按网盘文件名 (1)(2) 找已转存文件 ──
+                    if reuse_enabled:
+                        from core import drive_reuse
+                        reused = await drive_reuse.find_reusable_by_name(original_url, password)
+                        if reused and reused.get("share_url"):
+                            new_url = reused["share_url"]
+                            title = reused.get("title", "") or origin_title
+                            size = reused.get("size", "")
+                            from_cache = True
+                            from_cache_by_name = True
+                            log_print(
+                                f"文件名兜底命中（网盘已有同名转存），复用并重新生成链接: "
+                                f"{original_url[:50]} → {new_url}", "SUCCESS")
+
+                    if not from_cache:
+                        result = await _save_and_share_quark(
+                            original_url, password, folder_fid, kuake_cli,
+                            pdf_path, folder_path, extra_fid=with_fid
+                        )
+                        sr = result["share_result"]
+                        new_url = sr.get("share_url", "")
+                        title = sr.get("title", "")
+                        size = sr.get("size", "")
+                        log_print(f"夸克转存+分享成功: {title}", "SUCCESS")
+
+                    # 兜底命中或新转存成功，都写入映射表（兜底命中标记为 by_filename）
+                    if new_url and reuse_enabled:
+                        link_store.put_cached(
+                            original_url, new_url, title=title, size=size,
+                            platform=platform,
+                            source="by_filename" if from_cache_by_name else "auto",
+                        )
+                        if not from_cache_by_name:
+                            log_print("已记入转存映射表（下次同链接将直接复用）", "INFO")
+                elif platform == "baidu":
+                    result = _save_and_share_baidu(original_url, password, baidu_target)
+                    sr = result["share_result"]
+                    if isinstance(sr, dict):
+                        new_url = sr.get("url", "")
+                        title = sr.get("title", "")
+                        size = sr.get("size", "")
+                    elif isinstance(sr, str):
+                        new_url = sr
+                    log_print(f"百度转存+分享成功", "SUCCESS")
+
+                    # 百度新转存成功：写入映射表（quark 分支已在上面写过）
+                    if new_url and reuse_enabled:
+                        link_store.put_cached(
+                            original_url, new_url, title=title, size=size,
+                            platform=platform, source="auto",
+                        )
+                        log_print("已记入转存映射表（下次同链接将直接复用）", "INFO")
+            except Exception as e:
+                error_msg = str(e)
+                log_print(f"处理失败: {e}", "ERROR")
 
         if new_url:
             if offset == 0:
@@ -446,6 +507,7 @@ async def run_from_text(text, save_results=False, push_wechat=False, with_fid=No
             "display_title": _pick_display_title(origin_title, title, i + 1),
             "size": size,
             "status": "success" if new_url else "error",
+            "from_cache": from_cache,
             "message": error_msg,
         })
 
@@ -468,6 +530,9 @@ async def run_from_text(text, save_results=False, push_wechat=False, with_fid=No
             log_print(f"写入历史失败: {e}", "WARNING")
 
     success_count = sum(1 for r in results if r["status"] == "success")
+    cache_hits = sum(1 for r in results if r.get("from_cache"))
+    if cache_hits:
+        log_print(f"其中 {cache_hits} 条为复用历史链接（未重复转存）", "SUCCESS")
     log_print(f"\n===== 处理完成: {success_count}/{len(results)} 成功 =====")
 
     wechat_result = None

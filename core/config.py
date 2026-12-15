@@ -19,6 +19,42 @@ ASSETS_DIR = PROJECT_ROOT / "assets"
 # 可用 .env 的 RESOURCE_POOL_FILE 覆盖（相对项目根目录或绝对路径）。
 DEFAULT_RESOURCE_POOL_FILE = PROJECT_ROOT / "资源池.json"
 
+# 转存去重映射表默认位置（原分享链接 → 自有分享链接）。
+# 可用 .env 的 REUSE_STORE_FILE 覆盖（相对路径按项目根解析）。
+DEFAULT_REUSE_STORE_FILE = DATA_DIR / "share" / "link_store.json"
+
+
+def get_reuse_store_file() -> str:
+    """返回转存去重映射表的绝对路径。"""
+    _load_env()
+    rel = os.getenv("REUSE_STORE_FILE", "").strip()
+    if not rel:
+        return str(DEFAULT_REUSE_STORE_FILE)
+    p = Path(rel)
+    return str(p if p.is_absolute() else (PROJECT_ROOT / p))
+
+
+def is_reuse_enabled() -> bool:
+    """是否开启「已转存过的链接直接复用旧分享链接」去重逻辑。
+
+    .env 设 REUSE_SAVED_LINKS=false 可关闭（关闭后每条都强制重新转存）。
+    默认开启。
+    """
+    _load_env()
+    return _get("REUSE_SAVED_LINKS", True,
+                lambda v: v.lower() in ("1", "true", "yes", "on"))
+
+
+def is_reuse_by_filename() -> bool:
+    """是否开启「映射表未命中时，按网盘文件名 (1)(2) 兜底找已转存文件」逻辑。
+
+    依赖 REUSE_SAVED_LINKS 总开关（总开关关闭时本项无效）。
+    .env 设 REUSE_BY_FILENAME=false 可单独关闭兜底。默认开启。
+    """
+    _load_env()
+    return _get("REUSE_BY_FILENAME", True,
+                lambda v: v.lower() in ("1", "true", "yes", "on"))
+
 
 def get_resource_pool_file():
     """返回本地资源池 JSON 的绝对路径。
