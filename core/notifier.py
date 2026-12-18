@@ -17,7 +17,7 @@ from .logger import log_print
 MAX_LEN = 3800
 
 # 企业微信推送统一附加的引流尾注（飞书不受影响）
-WECHAT_FOOTER = "网盘搜索网站：http://43.226.44.22:5003"
+WECHAT_FOOTER = "网盘搜索网站：http://43.226.46.247:5003"
 
 
 def _get_share_url(share: dict) -> str:
